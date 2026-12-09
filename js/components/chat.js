@@ -7,6 +7,18 @@ import { navigate } from '../router.js';
 
 let abortController = null;
 let confirmFn = null;
+const PAGE_SIZE = 50;
+const PAGE_STEP = 40;
+let visibleLimit = PAGE_SIZE;
+let editingMessageId = null;
+let lastCharScopeId = null;
+
+export function resetVisibleLimit(charId = state.getState().activeCharacterId) {
+  if (charId === lastCharScopeId) return;
+  lastCharScopeId = charId;
+  visibleLimit = PAGE_SIZE;
+  editingMessageId = null;
+}
 
 const $ = (sel) => document.querySelector(sel);
 
@@ -84,17 +96,27 @@ function userAvatarHTML(char) {
 }
 
 function variantTools(msg) {
-  if (msg.role !== 'assistant' || msg.status === 'streaming' || msg.status === 'error') return '';
+  if (msg.status === 'streaming') return '';
+  if (msg.status === 'error') {
+    return `
+      <div class="message-tools">
+        <button class="icon-btn xs" data-action="delete-msg" data-id="${msg.id}" title="删除这条消息" aria-label="删除这条消息"><span class="icon">${ICONS.trash}</span></button>
+      </div>`;
+  }
+  const isAssistant = msg.role === 'assistant';
   const total = msg.variants?.length || 0;
   const idx = (msg.variantIndex ?? 0) + 1;
   return `
     <div class="message-tools">
-      <button class="icon-btn xs" data-action="reroll" data-id="${msg.id}" title="重新生成这条回复" aria-label="重新生成这条回复"><span class="icon">${ICONS.refresh}</span></button>
-      ${total > 1 ? `<span class="variant-nav">
+      ${isAssistant ? `<button class="icon-btn xs" data-action="reroll" data-id="${msg.id}" title="重新生成这条回复" aria-label="重新生成这条回复"><span class="icon">${ICONS.refresh}</span></button>` : ''}
+      ${isAssistant && total > 1 ? `<span class="variant-nav">
         <button class="icon-btn xs" data-action="variant-prev" data-id="${msg.id}" aria-label="上一个版本"><span class="icon">${ICONS.left}</span></button>
         <span class="variant-label">${idx} / ${total}</span>
         <button class="icon-btn xs" data-action="variant-next" data-id="${msg.id}" aria-label="下一个版本"><span class="icon">${ICONS.right}</span></button>
       </span>` : ''}
+      <button class="icon-btn xs" data-action="edit-msg" data-id="${msg.id}" title="编辑消息" aria-label="编辑消息"><span class="icon">${ICONS.edit}</span></button>
+      <button class="icon-btn xs" data-action="fork-msg" data-id="${msg.id}" title="从此分叉新对话" aria-label="从此分叉新对话"><span class="icon">${ICONS.branch}</span></button>
+      <button class="icon-btn xs" data-action="delete-msg" data-id="${msg.id}" title="删除消息" aria-label="删除消息"><span class="icon">${ICONS.trash}</span></button>
     </div>`;
 }
 
@@ -104,8 +126,9 @@ function renderMessage(msg, char) {
   const color = isUser ? '#3a3a40' : (char?.color || '#E0B872');
   let cls = `message ${msg.role}`;
   if (msg.status === 'error') cls += ' error';
+  const isEditing = editingMessageId === msg.id;
   const statusLine = msg.status === 'stopped' ? '<div class="message-status">已停止</div>'
-    : msg.status === 'error' ? '<div class="message-status"><button class="link-btn" data-action="retry">重试</button></div>' : '';
+    : msg.status === 'error' ? `<div class="message-status"><button class="link-btn" data-action="retry" data-id="${msg.id}">重试</button></div>` : '';
   const textCls = msg.status === 'streaming' ? 'message-text streaming' : 'message-text';
   const charHasImage = !isUser && isUsableAvatar(char?.avatar);
   const avatar = isUser
@@ -113,22 +136,32 @@ function renderMessage(msg, char) {
     : `<div class="message-avatar ${charHasImage ? 'has-image' : ''}" style="background:${color}">${charHasImage
       ? `<img src="${char.avatar}" alt="">`
       : escapeHTML(author.slice(0, 1))}</div>`;
+  const bodyContent = isEditing
+    ? `<div class="msg-editor">
+        <textarea class="form-textarea msg-edit-input" rows="4" data-edit-id="${msg.id}" aria-label="编辑消息内容">${escapeHTML(msg.content || '')}</textarea>
+        <div class="msg-edit-actions">
+          <button type="button" class="secondary-btn sm-btn" data-action="cancel-edit-msg" data-id="${msg.id}">取消</button>
+          <button type="button" class="primary-btn sm-btn" data-action="save-edit-msg" data-id="${msg.id}">保存</button>
+        </div>
+      </div>`
+    : `<div class="${textCls}">${formatRich(msg.content, !isUser)}</div>${statusLine}${variantTools(msg)}`;
   return `
     <div class="${cls}" data-msg-id="${msg.id}" style="--msg-color:${color}">
       ${avatar}
       <div class="message-body">
         <div class="message-meta"><span class="message-author">${escapeHTML(author)}</span><span class="message-time">${fmtTime(msg.createdAt)}</span></div>
-        <div class="${textCls}">${formatRich(msg.content, !isUser)}</div>
-        ${statusLine}
-        ${variantTools(msg)}
+        ${bodyContent}
       </div>
     </div>`;
 }
 
-function scrollToBottom(force = false) {
+function scrollToBottom(force = false, instant = false) {
   const box = $('#messages');
   const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
-  if (force || nearBottom) box.scrollTop = box.scrollHeight;
+  if (force || nearBottom) {
+    if (instant) box.scrollTo({ top: box.scrollHeight, behavior: 'auto' });
+    else box.scrollTop = box.scrollHeight;
+  }
   updateScrollBtn();
 }
 
@@ -186,7 +219,12 @@ export function renderChat() {
         <div class="empty-desc">在下方输入第一句话开始。</div>
       </div>`;
   } else {
-    box.innerHTML = `<div class="messages-inner">${msgs.map(m => renderMessage(m, char)).join('')}</div>`;
+    const hiddenCount = Math.max(0, msgs.length - visibleLimit);
+    const shown = hiddenCount > 0 ? msgs.slice(-visibleLimit) : msgs;
+    const moreBtn = hiddenCount > 0
+      ? `<div class="load-more-wrap"><button type="button" class="secondary-btn sm-btn" data-action="load-more-messages">加载更早消息（还有 ${hiddenCount} 条）</button></div>`
+      : '';
+    box.innerHTML = `<div class="messages-inner">${moreBtn}${shown.map(m => renderMessage(m, char)).join('')}</div>`;
   }
   $('#composer-input').disabled = !char;
   $('#send-btn').disabled = !char;
@@ -198,8 +236,10 @@ function autoGrow() {
   ta.style.height = 'auto';
   // scrollHeight 在个别浏览器里会返回 0（尤其是刚清空时），兜一个最小行高，
   // 否则 textarea 会被压成 0px，看起来像「输入框消失」
-  const next = Math.max(24, Math.min(ta.scrollHeight || 0, 120));
+  const rawH = ta.scrollHeight || 0;
+  const next = Math.max(24, Math.min(rawH, 120));
   ta.style.height = `${next}px`;
+  ta.style.overflowY = rawH > 120 ? 'auto' : 'hidden';
 }
 
 /** 局部更新一条消息的正文（流式 / 切换版本都走这里，不整页重渲染） */
@@ -208,6 +248,28 @@ function paintMessageText(id, text, streaming = false) {
   if (!el) return;
   el.innerHTML = formatRich(text);
   el.classList.toggle('streaming', !!streaming);
+}
+
+/** 局部替换单条消息 DOM（生成结束 / 失败 / 中止 / 重试开始时复用已有列表，避免整页重绘） */
+function refreshMessageNode(messageId, char) {
+  const msg = state.activeMessages().find(m => m.id === messageId);
+  const el = document.querySelector(`.message[data-msg-id="${messageId}"]`);
+  if (!msg || !el) {
+    renderChat();
+    return;
+  }
+  el.outerHTML = renderMessage(msg, char).replace('class="message ', 'class="message no-anim ');
+}
+
+/** 增量追加消息节点；若当前处于空态则走 renderChat 切换到消息列表 */
+function appendMessageNodes(list, char) {
+  const inner = $('#messages .messages-inner');
+  if (!inner) {
+    renderChat();
+    return;
+  }
+  inner.insertAdjacentHTML('beforeend', list.map(m => renderMessage(m, char)).join(''));
+  scrollToBottom(true, true);
 }
 
 /**
@@ -250,6 +312,85 @@ async function archiveIfNeeded(char, settings) {
   }
 }
 
+const STREAM_SAVE_INTERVAL_MS = 1500;
+
+/** 共用的流式请求执行器（发送 / 重试 / 重新生成共用同一套流程与中止管理） */
+async function runChatCompletion({ char, messageId, history, userInput, busyLabel, onAbort, onError }) {
+  const s = state.getState();
+  const msgBox = $('#messages');
+  msgBox?.classList.add('is-streaming');
+  setStatus('busy', busyLabel);
+  abortController = new AbortController();
+  updateSendButton();
+
+  let rafId = 0;
+  let pendingText = null;
+  let lastSavedAt = Date.now();
+  const cancelPendingPaint = () => {
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+    pendingText = null;
+  };
+
+  try {
+    const full = await streamChat({
+      settings: s.settings,
+      character: char,
+      rulesText: state.activeRuleBuckets(char.id),
+      worldText: state.activeWorldText(history, userInput, s.settings.worldEntryLimit, char.id).text,
+      presetText: state.activePresetText(char),
+      plan: state.buildPresetPlan(char, history, userInput, s.settings),
+      history,
+      userInput,
+      userName: state.scopeOf(char.id).protagonist?.name?.trim() || '',
+      signal: abortController.signal,
+      onUsage: (usage) => state.recordUsage(usage, {
+        characterId: char.id,
+        characterName: char.name,
+        model: s.settings.model,
+      }),
+      onDelta: (fullText) => {
+        const now = Date.now();
+        const shouldSave = now - lastSavedAt >= STREAM_SAVE_INTERVAL_MS;
+        if (shouldSave) lastSavedAt = now;
+        // 流式期间内存即时更新、按间隔节流写 localStorage，UI 合并到下一帧渲染
+        state.patchMessage(char.id, messageId, { content: fullText }, { persist: shouldSave });
+        pendingText = fullText;
+        if (!rafId) {
+          rafId = requestAnimationFrame(() => {
+            rafId = 0;
+            if (pendingText === null) return;
+            paintMessageText(messageId, pendingText, true);
+            scrollToBottom(false, true);
+          });
+        }
+      },
+    });
+    cancelPendingPaint();
+    state.addMessageVariant(char.id, messageId, full);
+    setStatus('ready', '已连接');
+    refreshMessageNode(messageId, char);
+    scrollToBottom(false, true);
+  } catch (err) {
+    cancelPendingPaint();
+    if (err.name === 'AbortError') {
+      const partial = state.activeMessages().find(m => m.id === messageId)?.content || '';
+      onAbort?.(partial);
+    } else {
+      onError?.(err);
+    }
+    refreshMessageNode(messageId, char);
+    scrollToBottom(false, true);
+  } finally {
+    cancelPendingPaint();
+    msgBox?.classList.remove('is-streaming');
+    abortController = null;
+    updateSendButton();
+  }
+}
+
 export async function sendMessage() {
   if (abortController) return; // 生成中，按钮为停止
   const input = $('#composer-input');
@@ -274,61 +415,32 @@ export async function sendMessage() {
   // 必须是快照：appendMessage 会修改 conversations 里的同一个数组，
   // 若直接传引用，本次输入会被重复塞进 history（等于同一句话发两次）
   const history = [...state.activeMessages()];
-  state.appendMessage(char.id, { role: 'user', content: text });
+  const userMsg = state.appendMessage(char.id, { role: 'user', content: text });
   const placeholder = state.appendMessage(char.id, { role: 'assistant', content: '', status: 'streaming' });
-  renderChat();
-  setStatus('busy', '生成中');
+  appendMessageNodes([userMsg, placeholder], char);
 
-  abortController = new AbortController();
-  updateSendButton();
-
-  try {
-    const full = await streamChat({
-      settings: s.settings,
-      character: char,
-      rulesText: state.activeRuleBuckets(char.id),
-      worldText: state.activeWorldText(history, text, s.settings.worldEntryLimit, char.id).text,
-      presetText: state.activePresetText(char),
-      plan: state.buildPresetPlan(char, history, text, s.settings),
-      history,
-      userInput: text,
-      signal: abortController.signal,
-      onUsage: (usage) => state.recordUsage(usage, {
-        characterId: char.id,
-        characterName: char.name,
-        model: s.settings.model,
-      }),
-      onDelta: (fullText) => {
-        state.patchMessage(char.id, placeholder.id, { content: fullText });
-        paintMessageText(placeholder.id, fullText, true);
-        scrollToBottom();
-      },
-    });
-    state.addMessageVariant(char.id, placeholder.id, full);
-    setStatus('ready', '已连接');
-    // 生成完再渲染一次，让 Reroll / 版本切换控件出现
-    renderChat();
-  } catch (err) {
-    if (err.name === 'AbortError') {
-      const partial = state.activeMessages().find(m => m.id === placeholder.id)?.content || '';
+  await runChatCompletion({
+    char,
+    messageId: placeholder.id,
+    history,
+    userInput: text,
+    busyLabel: '生成中',
+    onAbort: (partial) => {
       if (partial.trim()) state.addMessageVariant(char.id, placeholder.id, partial);
       else state.patchMessage(char.id, placeholder.id, { status: 'stopped' });
       paintMessageText(placeholder.id, partial, false);
       toast('已停止生成');
       setStatus('ready', '已连接');
-    } else {
+    },
+    onError: (err) => {
       const msg = err instanceof APIError ? err.message : '发送失败';
       state.patchMessage(char.id, placeholder.id, { content: msg, status: 'error' });
       paintMessageText(placeholder.id, msg, false);
       const el = document.querySelector(`.message[data-msg-id="${placeholder.id}"] .message-text`);
       if (el) el.classList.remove('streaming');
       setStatus('error', '请求失败');
-    }
-    renderChat();
-  } finally {
-    abortController = null;
-    updateSendButton();
-  }
+    },
+  });
 }
 
 // ---- 对话记录：新对话（归档当前）/ 恢复 / 删除 ----
@@ -404,23 +516,150 @@ function removeSession(id) {
   }, '删除');
 }
 
+/** 定位某条助手消息对应的上一条用户输入与前序历史 */
+function findTurnContext(messageId) {
+  const char = state.activeCharacter();
+  if (!char) return null;
+  const msgs = state.activeMessages();
+  const idx = msgs.findIndex(m => m.id === messageId);
+  if (idx < 0 || msgs[idx].role !== 'assistant') return null;
+  let userIdx = idx - 1;
+  while (userIdx >= 0 && msgs[userIdx].role !== 'user') userIdx -= 1;
+  if (userIdx < 0) return null;
+  return {
+    char,
+    msg: msgs[idx],
+    userInput: msgs[userIdx].content,
+    history: msgs.slice(0, userIdx),
+  };
+}
+
+/** 失败消息原地重试 */
+async function retryMessage(messageId) {
+  if (abortController) return;
+  const ctx = findTurnContext(messageId);
+  if (!ctx) return;
+  const s = state.getState();
+  if (!s.settings.apiKey.trim()) {
+    toast('请先配置 API Key');
+    navigate('settings');
+    return;
+  }
+
+  state.patchMessage(ctx.char.id, messageId, { content: '', status: 'streaming' });
+  refreshMessageNode(messageId, ctx.char);
+
+  await runChatCompletion({
+    char: ctx.char,
+    messageId,
+    history: ctx.history,
+    userInput: ctx.userInput,
+    busyLabel: '重试中',
+    onAbort: (partial) => {
+      if (partial.trim()) state.addMessageVariant(ctx.char.id, messageId, partial);
+      else state.patchMessage(ctx.char.id, messageId, { status: 'stopped' });
+      paintMessageText(messageId, partial, false);
+      toast('已停止生成');
+      setStatus('ready', '已连接');
+    },
+    onError: (err) => {
+      const msg = err instanceof APIError ? err.message : '发送失败';
+      state.patchMessage(ctx.char.id, messageId, { content: msg, status: 'error' });
+      paintMessageText(messageId, msg, false);
+      setStatus('error', '请求失败');
+    },
+  });
+}
+
+function loadMoreMessages() {
+  const box = $('#messages');
+  const prevBottom = box ? (box.scrollHeight - box.scrollTop) : 0;
+  visibleLimit += PAGE_STEP;
+  const char = state.activeCharacter();
+  const msgs = state.activeMessages();
+  if (!char || !box) return;
+  const hiddenCount = Math.max(0, msgs.length - visibleLimit);
+  const shown = hiddenCount > 0 ? msgs.slice(-visibleLimit) : msgs;
+  const moreBtn = hiddenCount > 0
+    ? `<div class="load-more-wrap"><button type="button" class="secondary-btn sm-btn" data-action="load-more-messages">加载更早消息（还有 ${hiddenCount} 条）</button></div>`
+    : '';
+  box.innerHTML = `<div class="messages-inner">${moreBtn}${shown.map(m => renderMessage(m, char)).join('')}</div>`;
+  box.scrollTop = Math.max(0, box.scrollHeight - prevBottom);
+}
+
+function startEditMessage(messageId) {
+  if (abortController) return;
+  const char = state.activeCharacter();
+  if (!char) return;
+  editingMessageId = messageId;
+  refreshMessageNode(messageId, char);
+  const ta = document.querySelector(`.msg-edit-input[data-edit-id="${messageId}"]`);
+  if (ta) {
+    ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+  }
+}
+
+function saveEditMessage(messageId) {
+  const char = state.activeCharacter();
+  if (!char) return;
+  const ta = document.querySelector(`.msg-edit-input[data-edit-id="${messageId}"]`);
+  const val = ta?.value?.trim() || '';
+  if (!val) {
+    toast('消息内容不能为空');
+    return;
+  }
+  editingMessageId = null;
+  state.editMessage(char.id, messageId, val);
+  refreshMessageNode(messageId, char);
+  toast('消息已保存');
+}
+
+function cancelEditMessage(messageId) {
+  const char = state.activeCharacter();
+  editingMessageId = null;
+  if (char) refreshMessageNode(messageId, char);
+}
+
+function deleteSingleMessage(messageId) {
+  if (abortController) return;
+  const char = state.activeCharacter();
+  if (!char) return;
+  confirmFn?.('删除消息', '确定删除这条消息吗？删除后无法恢复。', () => {
+    if (editingMessageId === messageId) editingMessageId = null;
+    state.removeMessage(char.id, messageId);
+    const el = document.querySelector(`.message[data-msg-id="${messageId}"]`);
+    if (el && state.activeMessages().length > 0) el.remove();
+    else renderChat();
+    toast('已删除消息');
+  }, '删除');
+}
+
+function forkAtMessage(messageId) {
+  if (abortController) return;
+  const char = state.activeCharacter();
+  if (!char) return;
+  confirmFn?.(
+    '从此分叉新对话',
+    '当前完整对话会自动归档到「对话记录」，并从这条消息开启新的分支。',
+    () => {
+      editingMessageId = null;
+      visibleLimit = PAGE_SIZE;
+      state.forkFromMessage(char.id, messageId);
+      renderChat();
+      toast('已分叉为新对话，原对话已归档');
+    },
+    '分叉'
+  );
+}
+
 /** 重新生成：用这条回复之前的上下文再要一版，旧版本保留在 variants 里 */
 async function rerollMessage(messageId) {
   if (abortController) return;
+  const ctx = findTurnContext(messageId);
+  if (!ctx) return;
   const s = state.getState();
-  const char = state.activeCharacter();
-  if (!char) return;
-  const msgs = state.activeMessages();
-  const idx = msgs.findIndex(m => m.id === messageId);
-  if (idx < 0 || msgs[idx].role !== 'assistant') return;
-
-  let userIdx = idx - 1;
-  while (userIdx >= 0 && msgs[userIdx].role !== 'user') userIdx -= 1;
-  if (userIdx < 0) return;
-
-  const userInput = msgs[userIdx].content;
-  const history = msgs.slice(0, userIdx);
-  const previous = msgs[idx].content;
+  const previous = ctx.msg.content;
 
   if (!s.settings.apiKey.trim()) {
     toast('请先配置 API Key');
@@ -428,48 +667,26 @@ async function rerollMessage(messageId) {
     return;
   }
 
-  state.patchMessage(char.id, messageId, { content: '', status: 'streaming' });
-  paintMessageText(messageId, '', true);
-  setStatus('busy', '重新生成');
-  abortController = new AbortController();
-  updateSendButton();
+  state.patchMessage(ctx.char.id, messageId, { content: '', status: 'streaming' });
+  refreshMessageNode(messageId, ctx.char);
 
-  try {
-    const full = await streamChat({
-      settings: s.settings,
-      character: char,
-      rulesText: state.activeRuleBuckets(char.id),
-      worldText: state.activeWorldText(history, userInput, s.settings.worldEntryLimit, char.id).text,
-      presetText: state.activePresetText(char),
-      plan: state.buildPresetPlan(char, history, userInput, s.settings),
-      history,
-      userInput,
-      signal: abortController.signal,
-      onUsage: (usage) => state.recordUsage(usage, {
-        characterId: char.id,
-        characterName: char.name,
-        model: s.settings.model,
-      }),
-      onDelta: (fullText) => {
-        state.patchMessage(char.id, messageId, { content: fullText });
-        paintMessageText(messageId, fullText, true);
-        scrollToBottom();
-      },
-    });
-    state.addMessageVariant(char.id, messageId, full);
-    setStatus('ready', '已连接');
-    renderChat();
-  } catch (err) {
+  const restorePrev = (toastMsg) => {
     // 失败就把原来那版放回去，不留空白
-    state.patchMessage(char.id, messageId, { content: previous, status: 'done' });
+    state.patchMessage(ctx.char.id, messageId, { content: previous, status: 'done' });
     paintMessageText(messageId, previous, false);
     setStatus('ready', '已连接');
-    toast(err.name === 'AbortError' ? '已停止重新生成' : (err?.message || '重新生成失败'));
-    renderChat();
-  } finally {
-    abortController = null;
-    updateSendButton();
-  }
+    toast(toastMsg);
+  };
+
+  await runChatCompletion({
+    char: ctx.char,
+    messageId,
+    history: ctx.history,
+    userInput: ctx.userInput,
+    busyLabel: '重新生成',
+    onAbort: () => restorePrev('已停止重新生成'),
+    onError: (err) => restorePrev(err?.message || '重新生成失败'),
+  });
 }
 
 function switchVariant(messageId, delta) {
@@ -495,9 +712,9 @@ function insertPair(pair) {
   const selected = ta.value.slice(start, end);
   let insert = '';
   let caret = start;
-  if (pair === '「」') { insert = `「${selected}」`; caret = start + 1 + selected.length; }
-  else if (pair === '（）') { insert = `（${selected}）`; caret = start + 1 + selected.length; }
-  else if (pair === '*') { insert = `*${selected}*`; caret = start + 1 + selected.length; }
+  if (pair === '「」') { insert = `「${selected}」`; caret = selected ? start + insert.length : start + 1; }
+  else if (pair === '（）') { insert = `（${selected}）`; caret = selected ? start + insert.length : start + 1; }
+  else if (pair === '*') { insert = `*${selected}*`; caret = selected ? start + insert.length : start + 1; }
   else { insert = '……'; caret = start + insert.length; }
   ta.value = ta.value.slice(0, start) + insert + ta.value.slice(end);
   ta.focus();
@@ -552,9 +769,11 @@ function syncViewport() {
   document.body.classList.toggle('kb-open', open);
   if (open && !wasOpen) {
     requestAnimationFrame(() => {
-      scrollToBottom(true);
+      scrollToBottom(true, true);
       $('#composer')?.scrollIntoView({ block: 'nearest' });
     });
+  } else {
+    updateScrollBtn();
   }
 }
 
@@ -605,12 +824,26 @@ export function initChat(confirm) {
 export function handleChatAction(action, id, el) {
   if (action === 'send') {
     if (abortController) stopGeneration(); else sendMessage();
+  } else if (action === 'retry') {
+    retryMessage(id);
   } else if (action === 'scroll-bottom') {
     scrollToBottom(true);
   } else if (action === 'goto-characters') {
     navigate('characters');
   } else if (action === 'reroll') {
     rerollMessage(id);
+  } else if (action === 'edit-msg') {
+    startEditMessage(id);
+  } else if (action === 'save-edit-msg') {
+    saveEditMessage(id);
+  } else if (action === 'cancel-edit-msg') {
+    cancelEditMessage(id);
+  } else if (action === 'delete-msg') {
+    deleteSingleMessage(id);
+  } else if (action === 'fork-msg') {
+    forkAtMessage(id);
+  } else if (action === 'load-more-messages') {
+    loadMoreMessages();
   } else if (action === 'variant-prev') {
     switchVariant(id, -1);
   } else if (action === 'variant-next') {

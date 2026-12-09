@@ -3,8 +3,19 @@ import { ICONS } from '../icons.js';
 import * as state from '../state.js';
 import { navigate } from '../router.js';
 import { processAvatarFile, isUsableAvatar, dataUrlBytes } from '../avatar.js';
+import { parseCharacterCardFile } from '../chara-io.js';
 
 const $ = (sel) => document.querySelector(sel);
+
+function toast(msg, isError = false) {
+  const el = $('#toast');
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.toggle('is-error', !!isError);
+  el.hidden = false;
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => { el.hidden = true; el.classList.remove('is-error'); }, isError ? 3600 : 2600);
+}
 
 function escapeHTML(str = '') {
   return String(str).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -36,8 +47,11 @@ export function renderCharacters() {
       <div class="empty-state" style="grid-column:1/-1;min-height:300px;border:1px dashed var(--border);border-radius:var(--r-card)">
         <div class="empty-mark"><span class="icon">${ICONS.users}</span></div>
         <div class="empty-title">还没有角色</div>
-        <div class="empty-desc">创建第一个角色，给它身份、性格和开场白。</div>
-        <button class="primary-btn" data-action="new-character"><span class="icon">${ICONS.plus}</span><span>新建角色</span></button>
+        <div class="empty-desc">创建第一个角色，给它身份、性格和开场白，或直接导入 SillyTavern PNG / JSON 角色卡。</div>
+        <div style="display:flex;gap:var(--sp-3);flex-wrap:wrap;justify-content:center">
+          <button class="secondary-btn" data-action="import-character"><span class="icon">${ICONS.upload}</span><span>导入角色卡</span></button>
+          <button class="primary-btn" data-action="new-character"><span class="icon">${ICONS.plus}</span><span>新建角色</span></button>
+        </div>
       </div>`;
     return;
   }
@@ -112,8 +126,31 @@ export function closeCharacterModal() {
   $('#character-modal').hidden = true;
 }
 
+async function handleImportCharacterCard(file) {
+  try {
+    const { character, worldBooks, isPng } = await parseCharacterCardFile(file);
+    if (isPng) {
+      try {
+        const result = await processAvatarFile(file);
+        character.avatar = result.dataUrl;
+      } catch (avatarErr) {
+        console.warn('[characters] 角色卡头像压缩跳过:', avatarErr);
+      }
+    }
+    state.addCharacter({ ...character, worldBooks });
+    toast(`已导入角色「${character.name}」${worldBooks.length ? `（含 ${worldBooks.length} 条世界书）` : ''}`);
+  } catch (err) {
+    toast(`导入失败：${err?.message || '无法识别角色卡格式'}`, true);
+  }
+}
+
 export function initCharacters(confirm) {
   confirmFn = confirm;
+  $('#chara-card-file')?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (file) await handleImportCharacterCard(file);
+  });
   $('#color-swatches').addEventListener('click', (e) => {
     const btn = e.target.closest('[data-color]');
     if (!btn) return;
@@ -171,7 +208,8 @@ export function initCharacters(confirm) {
 }
 
 export function handleCharacterAction(action, id) {
-  if (action === 'new-character') openCharacterModal();
+  if (action === 'import-character') $('#chara-card-file')?.click();
+  else if (action === 'new-character') openCharacterModal();
   else if (action === 'edit-character') openCharacterModal(id);
   else if (action === 'chat-with') { state.selectCharacter(id); navigate('chat'); }
   else if (action === 'delete-character') {

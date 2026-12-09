@@ -43,13 +43,21 @@ export function renderScopeBar(hostSel, page) {
   else if (view.independent) note = `「${current.name}」的独立设定：这里改的任何内容都只影响它。`;
   else note = `「${current.name}」正在跟随通用模板：第一次修改会自动复制一整套独立设定给它。`;
 
+  const dot = current
+    ? `<span class="scope-dot" style="background:${escapeHTML(current.color || '#E0B872')}" aria-hidden="true"></span>`
+    : '';
+  const badge = view.independent
+    ? '<span class="rule-tag on">独立</span>'
+    : (current ? '<span class="rule-tag">跟随通用</span>' : '<span class="rule-tag">通用模板</span>');
+
   host.innerHTML = `
-    <div class="scope-bar">
+    <div class="scope-bar ${view.independent ? 'is-independent' : ''}"${current ? ` style="--scope-color:${escapeHTML(current.color || '#E0B872')}"` : ''}>
       <div class="scope-row">
-        <label class="scope-label" for="scope-select-${page}">设定范围</label>
+        <label class="scope-label" for="scope-select-${page}">${dot}设定范围</label>
         <select class="form-select scope-select" id="scope-select-${page}" data-scope-select>
           ${options}
         </select>
+        ${badge}
         <div class="scope-actions">
           ${current && !view.independent ? '<button class="secondary-btn sm-btn" data-scope-action="fork">改为独立</button>' : ''}
           ${current && view.independent ? '<button class="secondary-btn sm-btn" data-scope-action="reset">恢复跟随通用</button>' : ''}

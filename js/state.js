@@ -1,21 +1,153 @@
-// state.js — 全局状态、订阅与业务操作
+// state.js — 全局状态、订阅与业务操作（热配置存 localStorage，冷数据异步落 IndexedDB）
 import * as storage from './storage.js';
+import * as idb from './idb.js';
 export { PRESET_BLOCK_DEFS, RULE_POSITIONS, RECOMMENDED_RULE_IDS, positionMeta, positionLabel, isMarkerBlock, APPEARANCE_TAG_GROUPS, MAX_CUSTOM_TAGS } from './storage.js';
 
 let state = storage.load();
 const listeners = new Set();
+const isDataAvatar = (v) => typeof v === 'string' && /^data:image\//i.test(v);
 
 export function getState() { return state; }
 
 /** 订阅状态变化。fn(state, hint) — hint 标明变化类型，便于精确更新视图 */
 export function subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); }
 
-/** hint: 'characters' | 'messages' | 'settings' | 'general' */
-function commit(hint = 'general') {
-  if (!storage.save(state)) {
-    console.warn('[state] 持久化失败，数据仅保留在内存中');
+function buildColdOpsForState(s) {
+  const ops = [];
+  for (const [characterId, messages] of Object.entries(s.conversations || {})) {
+    ops.push({ store: 'conversations', type: 'put', value: { characterId, messages, updatedAt: Date.now() } });
+  }
+  if (isDataAvatar(s.protagonist?.avatar)) {
+    ops.push({ store: 'avatars', type: 'put', value: { id: 'proto:global', dataUrl: s.protagonist.avatar, updatedAt: Date.now() } });
+  }
+  for (const c of s.characters || []) {
+    if (Array.isArray(c.sessions) && c.sessions.length) {
+      ops.push({ store: 'sessions', type: 'put', value: { characterId: c.id, sessions: c.sessions, updatedAt: Date.now() } });
+    }
+    if (isDataAvatar(c.avatar)) {
+      ops.push({ store: 'avatars', type: 'put', value: { id: `char:${c.id}`, dataUrl: c.avatar, updatedAt: Date.now() } });
+    }
+    if (isDataAvatar(c.scoped?.protagonist?.avatar)) {
+      ops.push({ store: 'avatars', type: 'put', value: { id: `proto:${c.id}`, dataUrl: c.scoped.protagonist.avatar, updatedAt: Date.now() } });
+    }
+  }
+  return ops;
+}
+
+/**
+ * 启动水合：从 IndexedDB 恢复 conversations / sessions / avatars，并兼容老存档与测试向 localStorage 注入的数据。
+ */
+export async function hydrate() {
+  if (!idb.isSupported()) return state;
+  if (!storage.hasRawKey()) {
+    await idb.clearAll();
+    state = storage.defaultState();
+    return state;
+  }
+
+  const [convRows, sessRows, avatarRows] = await Promise.all([
+    idb.getAll('conversations'),
+    idb.getAll('sessions'),
+    idb.getAll('avatars'),
+  ]);
+  const convMap = new Map(convRows.map(r => [r.characterId, r.messages]));
+  const sessMap = new Map(sessRows.map(r => [r.characterId, r.sessions]));
+  const avatarMap = new Map(avatarRows.map(r => [r.id, r.dataUrl]));
+
+  const ops = [];
+  let migratedInline = false;
+
+  // 对话记录：localStorage 中非空内联数据优先（兼容老版或测试 seed），否则从 IDB 恢复
+  const validIds = new Set((state.characters || []).map(c => c.id));
+  for (const [cid, list] of Object.entries(state.conversations || {})) {
+    if (Array.isArray(list) && list.length) {
+      migratedInline = true;
+      ops.push({ store: 'conversations', type: 'put', value: { characterId: cid, messages: list, updatedAt: Date.now() } });
+    }
+  }
+  for (const [cid, messages] of convMap.entries()) {
+    if (!validIds.has(cid)) continue;
+    const inline = state.conversations[cid];
+    if (!Array.isArray(inline) || !inline.length) {
+      state.conversations[cid] = (Array.isArray(messages) ? messages : []).map(storage.normalizeMessage).filter(Boolean);
+    }
+  }
+
+  // 主角全局头像
+  if (isDataAvatar(state.protagonist?.avatar)) {
+    migratedInline = true;
+    ops.push({ store: 'avatars', type: 'put', value: { id: 'proto:global', dataUrl: state.protagonist.avatar, updatedAt: Date.now() } });
+  } else if (state.protagonist?.avatar === '__idb__') {
+    state.protagonist.avatar = avatarMap.get('proto:global') || '';
+  }
+
+  // 各角色 sessions 与头像
+  for (const c of state.characters || []) {
+    if (Array.isArray(c.sessions) && c.sessions.length) {
+      migratedInline = true;
+      ops.push({ store: 'sessions', type: 'put', value: { characterId: c.id, sessions: c.sessions, updatedAt: Date.now() } });
+    } else if (sessMap.has(c.id)) {
+      c.sessions = (sessMap.get(c.id) || []).map(x => ({
+        ...x,
+        messages: (Array.isArray(x.messages) ? x.messages : []).map(storage.normalizeMessage).filter(Boolean),
+      })).slice(0, 10);
+    }
+
+    if (isDataAvatar(c.avatar)) {
+      migratedInline = true;
+      ops.push({ store: 'avatars', type: 'put', value: { id: `char:${c.id}`, dataUrl: c.avatar, updatedAt: Date.now() } });
+    } else if (c.avatar === '__idb__') {
+      c.avatar = avatarMap.get(`char:${c.id}`) || '';
+    }
+
+    if (c.scoped?.protagonist) {
+      if (isDataAvatar(c.scoped.protagonist.avatar)) {
+        migratedInline = true;
+        ops.push({ store: 'avatars', type: 'put', value: { id: `proto:${c.id}`, dataUrl: c.scoped.protagonist.avatar, updatedAt: Date.now() } });
+      } else if (c.scoped.protagonist.avatar === '__idb__') {
+        c.scoped.protagonist.avatar = avatarMap.get(`proto:${c.id}`) || avatarMap.get('proto:global') || '';
+      }
+    }
+  }
+
+  if (ops.length) await idb.writeBatch(ops);
+  if (migratedInline || !state.idbCold) storage.saveHot(state);
+  return state;
+}
+
+/**
+ * 提交状态变更。
+ * - hint === 'messages' 且指定 characterId 时仅异步增量写 IndexedDB，不触碰 localStorage 整库序列化；
+ * - 其余变更写轻量热状态到 localStorage，并同步对应的冷数据条目到 IndexedDB。
+ */
+function commit(hint = 'general', opts = {}) {
+  let idbTask = Promise.resolve(true);
+  if (hint === 'messages' && opts.characterId) {
+    const cid = opts.characterId;
+    const ops = [{
+      store: 'conversations',
+      type: 'put',
+      value: { characterId: cid, messages: state.conversations[cid] || [], updatedAt: Date.now() },
+    }];
+    if (opts.withSessions) {
+      const char = state.characters.find(c => c.id === cid);
+      ops.push({
+        store: 'sessions',
+        type: 'put',
+        value: { characterId: cid, sessions: char?.sessions || [], updatedAt: Date.now() },
+      });
+    }
+    idbTask = idb.writeBatch(ops);
+  } else {
+    if (!storage.saveHot(state)) {
+      console.warn('[state] 持久化失败，数据仅保留在内存中');
+    }
+    if (Array.isArray(opts.idbOps) && opts.idbOps.length) {
+      idbTask = idb.writeBatch(opts.idbOps);
+    }
   }
   listeners.forEach(fn => fn(state, hint));
+  return idbTask;
 }
 
 export const COLORS = ['#E0B872', '#8FB6A3', '#9BA7D0', '#D09A96', '#C4A7C7', '#A8B99A', '#D6B48C', '#8FBCC4'];
@@ -139,24 +271,54 @@ export function addCharacter(data) {
     description: (data.description || '').trim(),
     systemPrompt: (data.systemPrompt || '').trim() || '你是一个角色扮演助手，请以角色身份回应。',
     greeting: (data.greeting || '').trim(),
-    color: data.color || COLORS[0],
+    color: data.color || COLORS[state.characters.length % COLORS.length],
     avatar: String(data.avatar || ''),
     createdAt: now,
     updatedAt: now,
   };
   // 每个新角色从通用设定复制一整套属于自己的规则书 / 世界书 / 主角 / 记忆
   char.scoped = forkFromGlobal();
+  if (Array.isArray(data.worldBooks) && data.worldBooks.length) {
+    const seen = new Set(char.scoped.worldBooks.map(w => `${w.name}::${w.content}`));
+    for (const item of data.worldBooks) {
+      if (!item || !String(item.content || '').trim()) continue;
+      const name = String(item.name || '导入条目').trim() || '导入条目';
+      const content = String(item.content).trim();
+      const key = `${name}::${content}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      char.scoped.worldBooks.push({
+        id: item.id || uid('world'),
+        name,
+        content,
+        keys: String(item.keys || '').trim(),
+        constant: !!item.constant,
+        builtin: false,
+        enabled: item.enabled !== false,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+  }
   state.characters.push(char);
   state.conversations[char.id] = [];
   state.activeCharacterId = char.id;
   editScopeId = undefined;
 
+  const idbOps = [];
+  if (isDataAvatar(char.avatar)) {
+    idbOps.push({ store: 'avatars', type: 'put', value: { id: `char:${char.id}`, dataUrl: char.avatar, updatedAt: now } });
+  }
+  if (isDataAvatar(char.scoped?.protagonist?.avatar)) {
+    idbOps.push({ store: 'avatars', type: 'put', value: { id: `proto:${char.id}`, dataUrl: char.scoped.protagonist.avatar, updatedAt: now } });
+  }
   if (char.greeting) {
     state.conversations[char.id].push({
-      id: uid('msg'), role: 'assistant', content: char.greeting, status: 'done', createdAt: now,
+      id: uid('msg'), role: 'assistant', content: expandMacros(char.greeting, char), status: 'done', createdAt: now,
     });
+    idbOps.push({ store: 'conversations', type: 'put', value: { characterId: char.id, messages: state.conversations[char.id], updatedAt: now } });
   }
-  commit('characters');
+  commit('characters', { idbOps });
   return char;
 }
 
@@ -174,7 +336,12 @@ export function updateCharacter(id, data) {
     ...('avatar' in data ? { avatar: String(data.avatar || '') } : {}),
     updatedAt: now,
   });
-  commit('characters');
+  const idbOps = [];
+  if ('avatar' in data) {
+    if (isDataAvatar(char.avatar)) idbOps.push({ store: 'avatars', type: 'put', value: { id: `char:${id}`, dataUrl: char.avatar, updatedAt: now } });
+    else idbOps.push({ store: 'avatars', type: 'del', key: `char:${id}` });
+  }
+  commit('characters', { idbOps });
   return char;
 }
 
@@ -185,7 +352,14 @@ export function deleteCharacter(id) {
     state.activeCharacterId = state.characters[0]?.id || null;
   }
   if (editScopeId === id) editScopeId = undefined;
-  commit('characters');
+  commit('characters', {
+    idbOps: [
+      { store: 'conversations', type: 'del', key: id },
+      { store: 'sessions', type: 'del', key: id },
+      { store: 'avatars', type: 'del', key: `char:${id}` },
+      { store: 'avatars', type: 'del', key: `proto:${id}` },
+    ],
+  });
 }
 
 export function selectCharacter(id) {
@@ -195,28 +369,31 @@ export function selectCharacter(id) {
   editScopeId = undefined;
   const msgs = state.conversations[id] || [];
   const char = state.characters.find(c => c.id === id);
+  const idbOps = [];
   if (msgs.length === 0 && char.greeting) {
     state.conversations[id] = [{
-      id: uid('msg'), role: 'assistant', content: char.greeting, status: 'done', createdAt: Date.now(),
+      id: uid('msg'), role: 'assistant', content: expandMacros(char.greeting, char), status: 'done', createdAt: Date.now(),
     }];
+    idbOps.push({ store: 'conversations', type: 'put', value: { characterId: id, messages: state.conversations[id], updatedAt: Date.now() } });
   }
-  commit('characters');
+  commit('characters', { idbOps });
 }
 
 export function appendMessage(characterId, message) {
   if (!state.conversations[characterId]) state.conversations[characterId] = [];
   const msg = { id: uid('msg'), status: 'done', createdAt: Date.now(), ...message };
   state.conversations[characterId].push(msg);
-  commit('messages');
+  commit('messages', { characterId });
   return msg;
 }
 
-export function patchMessage(characterId, messageId, patch) {
+export function patchMessage(characterId, messageId, patch, { persist = true } = {}) {
   const msgs = state.conversations[characterId] || [];
   const msg = msgs.find(m => m.id === messageId);
   if (!msg) return;
   Object.assign(msg, patch);
-  commit('messages');
+  if (persist) commit('messages', { characterId });
+  else listeners.forEach(fn => fn(state, 'messages'));
 }
 
 /**
@@ -236,7 +413,7 @@ export function addMessageVariant(characterId, messageId, text) {
   msg.variantIndex = msg.variants.length - 1;
   msg.content = clean;
   msg.status = 'done';
-  commit('messages');
+  commit('messages', { characterId });
   return msg;
 }
 
@@ -248,7 +425,7 @@ export function setMessageVariant(characterId, messageId, index) {
   const next = Math.max(0, Math.min(Number(index) || 0, msg.variants.length - 1));
   msg.variantIndex = next;
   msg.content = msg.variants[next];
-  commit('messages');
+  commit('messages', { characterId });
   return msg;
 }
 
@@ -290,10 +467,10 @@ export function startNewChat(characterId = state.activeCharacterId) {
   pushArchive(characterId, current);
   const now = Date.now();
   state.conversations[characterId] = char.greeting
-    ? [{ id: uid('msg'), role: 'assistant', content: char.greeting, status: 'done', createdAt: now }]
+    ? [{ id: uid('msg'), role: 'assistant', content: expandMacros(char.greeting, char), status: 'done', createdAt: now }]
     : [];
-  commit('messages');
-  return { archived: current.length };
+  const done = commit('messages', { characterId, withSessions: true });
+  return Object.assign(done, { archived: current.length });
 }
 
 /** 归档列表（只给界面用的摘要，不带 messages） */
@@ -314,14 +491,14 @@ export function restoreSession(sessionId, characterId = state.activeCharacterId)
   const idx = list.findIndex(s => s.id === sessionId);
   if (idx < 0) return null;
   const target = list[idx];
+  list.splice(idx, 1);
   const current = state.conversations[characterId] || [];
   if (current.length) {
-    list.push({ id: uid('session'), title: sessionTitle(current), createdAt: Date.now(), messages: current.map(m => ({ ...m })) });
+    list.unshift({ id: uid('session'), title: sessionTitle(current), createdAt: Date.now(), messages: current.map(m => ({ ...m })) });
   }
-  list.splice(idx, 1);
   if (list.length > MAX_SESSIONS) list.length = MAX_SESSIONS;
   state.conversations[characterId] = (target.messages || []).map(m => ({ ...m }));
-  commit('messages');
+  commit('messages', { characterId, withSessions: true });
   return state.conversations[characterId];
 }
 
@@ -331,7 +508,9 @@ export function deleteSession(sessionId, characterId = state.activeCharacterId) 
   const next = list.filter(s => s.id !== sessionId);
   if (next.length === list.length) return false;
   state.characters.find(c => c.id === characterId).sessions = next;
-  commit('characters');
+  commit('characters', {
+    idbOps: [{ store: 'sessions', type: 'put', value: { characterId, sessions: next, updatedAt: Date.now() } }],
+  });
   return true;
 }
 
@@ -341,11 +520,37 @@ export function historyBefore(characterId, messageId) {
   return idx < 0 ? msgs.slice() : msgs.slice(0, idx);
 }
 
-/** 删除某条消息（Reroll 前的用户输入需要重新发送时用） */
+/** 删除某条消息 */
 export function removeMessage(characterId, messageId) {
   const msgs = state.conversations[characterId] || [];
   state.conversations[characterId] = msgs.filter(m => m.id !== messageId);
-  commit('messages');
+  return commit('messages', { characterId });
+}
+
+/** 原地编辑某条消息正文（若有 Reroll 多版本则同步更新当前版本） */
+export function editMessage(characterId, messageId, newContent) {
+  const msgs = state.conversations[characterId] || [];
+  const msg = msgs.find(m => m.id === messageId);
+  if (!msg) return null;
+  const text = String(newContent ?? '').trim();
+  if (!text) return null;
+  msg.content = text;
+  if (Array.isArray(msg.variants) && msg.variants.length) {
+    const idx = Math.max(0, Math.min(msg.variantIndex ?? 0, msg.variants.length - 1));
+    msg.variants[idx] = text;
+  }
+  commit('messages', { characterId });
+  return msg;
+}
+
+/** 从某条消息分叉：先将当前完整对话归档，再截取到该条消息继续新分支 */
+export function forkFromMessage(characterId, messageId) {
+  const msgs = state.conversations[characterId] || [];
+  const idx = msgs.findIndex(m => m.id === messageId);
+  if (idx < 0) return null;
+  pushArchive(characterId, msgs);
+  state.conversations[characterId] = msgs.slice(0, idx + 1).map(m => ({ ...m }));
+  return commit('messages', { characterId, withSessions: true });
 }
 
 /** 批量剔除最早的若干条消息（自动摘要归档后使用） */
@@ -353,7 +558,7 @@ export function dropMessages(characterId, count) {
   const msgs = state.conversations[characterId] || [];
   const n = Math.max(0, Math.min(Number(count) || 0, msgs.length));
   state.conversations[characterId] = msgs.slice(n);
-  commit('messages');
+  commit('messages', { characterId });
 }
 
 export function updateSettings(patch) {
@@ -752,6 +957,8 @@ export function buildPresetPlanFor(preset, character = null, history = [], userI
 
   let postHistoryText = '';
   let defaultSlotUsed = false;
+  const cacheFirst = !!settings?.cacheFirst;
+  const dynamicSuffixParts = [];
 
   for (const b of blocks) {
     if (!b) continue;
@@ -775,16 +982,17 @@ export function buildPresetPlanFor(preset, character = null, history = [], userI
         push('lorebookBefore', world.constants, true);
         break;
       case 'longMemory':
-        push('longMemory', world.memory, true);
+        if (cacheFirst) { if (world.memory?.trim()) dynamicSuffixParts.push(world.memory.trim()); }
+        else push('longMemory', world.memory, true);
         break;
       case 'persona':
         push('persona', world.persona, true);
         break;
       case 'charDescription':
-        push('charDescription', character?.description, true);
+        push('charDescription', expandMacros(character?.description || '', character), true);
         break;
       case 'charPersonality':
-        push('charPersonality', character?.systemPrompt);
+        push('charPersonality', expandMacros(character?.systemPrompt || '', character));
         break;
       case 'scenario':
       case 'enhanceDefinitions':
@@ -792,7 +1000,8 @@ export function buildPresetPlanFor(preset, character = null, history = [], userI
         push(b.key, expandMacros(raw, character), true);
         break;
       case 'lorebookAfter':
-        push('lorebookAfter', world.triggered, true);
+        if (cacheFirst) { if (world.triggered?.trim()) dynamicSuffixParts.push(world.triggered.trim()); }
+        else push('lorebookAfter', world.triggered, true);
         break;
       case 'postHistory':
         postHistoryText = expandMacros(raw, character).trim();
@@ -824,9 +1033,11 @@ export function buildPresetPlanFor(preset, character = null, history = [], userI
   return {
     presetId: preset.id || null,
     presetName: preset.name || '',
+    userName: scopeOf(charId).protagonist?.name?.trim() || '你',
     systemParts: seq,
     examples: examplesBlock ? parseExamples(expandMacros(examplesBlock.content, character), character) : [],
     useHistory: !!historyBlock,
+    dynamicSuffix: dynamicSuffixParts.join('\n\n'),
     postHistory: postHistoryText,
     // depth 大的先插，保证多条规则同时落位时顺序稳定
     depthRules: buckets.depth
@@ -943,8 +1154,9 @@ export function activeWorldParts(history = [], userInput = '', entryLimit = 0, c
   const constInjected = constants.slice(0, remain);
   remain -= constInjected.length;
   const triggeredInjected = triggered.slice(0, remain);
-  for (const e of constInjected) constantLines.push(`【${e.name}】\n${e.content.trim()}`);
-  for (const e of triggeredInjected) triggeredLines.push(`【${e.name}】\n${e.content.trim()}`);
+  const char = findCharacter(characterId);
+  for (const e of constInjected) constantLines.push(`【${e.name}】\n${expandMacros(e.content.trim(), char)}`);
+  for (const e of triggeredInjected) triggeredLines.push(`【${e.name}】\n${expandMacros(e.content.trim(), char)}`);
 
   const persona = personaLines.length ? `【玩家（主角）设定】\n${personaLines.join('\n')}` : '';
   const memory = memoryLines.join('\n\n');
@@ -981,7 +1193,15 @@ export function updateProtagonist(patch) {
       else protagonist[key] = String(patch[key] ?? '').trim();
     }
   }
-  commit('protagonist');
+  const idbOps = [];
+  if ('avatar' in patch) {
+    const target = editScopeTarget();
+    const char = findCharacter(target);
+    const avatarId = char?.scoped ? `proto:${char.id}` : 'proto:global';
+    if (isDataAvatar(protagonist.avatar)) idbOps.push({ store: 'avatars', type: 'put', value: { id: avatarId, dataUrl: protagonist.avatar, updatedAt: Date.now() } });
+    else idbOps.push({ store: 'avatars', type: 'del', key: avatarId });
+  }
+  commit('protagonist', { idbOps });
   return protagonist;
 }
 
@@ -1006,11 +1226,13 @@ export function removeAppearanceTag(tag) {
 }
 
 /** 整库恢复：导入备份后整体替换运行时状态 */
-export function applyBackup(nextState) {
+export async function applyBackup(nextState) {
   if (!nextState || typeof nextState !== 'object') return false;
   state = nextState;
   editScopeId = undefined;
-  commit('characters');
+  await idb.clearAll();
+  const idbOps = buildColdOpsForState(state);
+  await commit('characters', { idbOps });
   return true;
 }
 
@@ -1062,26 +1284,32 @@ function toCount(v) {
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
 }
 
-/** 记录一次请求的 token 用量；usage 形如 {promptTokens, completionTokens, totalTokens} */
+/** 记录一次请求的 token 用量；usage 形如 {promptTokens, completionTokens, totalTokens, cacheHitTokens, cacheMissTokens} */
 export function recordUsage(usage = {}, meta = {}) {
   const prompt = toCount(usage.promptTokens ?? usage.prompt_tokens);
   const completion = toCount(usage.completionTokens ?? usage.completion_tokens);
   const total = toCount(usage.totalTokens ?? usage.total_tokens) || prompt + completion;
+  const cacheHit = toCount(usage.cacheHitTokens ?? usage.prompt_cache_hit_tokens);
+  const cacheMiss = toCount(usage.cacheMissTokens ?? usage.prompt_cache_miss_tokens);
   if (!prompt && !completion && !total) return null;
 
   const u = state.usage;
   const day = todayKey();
-  const bucket = u.days[day] || { requests: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+  const bucket = u.days[day] || { requests: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0, cacheHitTokens: 0, cacheMissTokens: 0 };
   bucket.requests += 1;
   bucket.promptTokens += prompt;
   bucket.completionTokens += completion;
   bucket.totalTokens += total;
+  bucket.cacheHitTokens = (bucket.cacheHitTokens || 0) + cacheHit;
+  bucket.cacheMissTokens = (bucket.cacheMissTokens || 0) + cacheMiss;
   u.days[day] = bucket;
 
   u.requests += 1;
   u.promptTokens += prompt;
   u.completionTokens += completion;
   u.totalTokens += total;
+  u.cacheHitTokens = (u.cacheHitTokens || 0) + cacheHit;
+  u.cacheMissTokens = (u.cacheMissTokens || 0) + cacheMiss;
   u.updatedAt = Date.now();
   u.recent = [
     {
@@ -1093,6 +1321,8 @@ export function recordUsage(usage = {}, meta = {}) {
       promptTokens: prompt,
       completionTokens: completion,
       totalTokens: total,
+      cacheHitTokens: cacheHit,
+      cacheMissTokens: cacheMiss,
     },
     ...(u.recent || []),
   ].slice(0, 20);

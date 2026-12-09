@@ -109,7 +109,7 @@ function estimatePreset(preset) {
   if (!plan) return { tokens: 0, chars: 0 };
   const sys = composePlanParts(plan, settings.promptCharLimit).join('\n\n');
   const depth = plan.depthRules.map(r => r.text).join('\n');
-  const text = [sys, depth, plan.postHistory].filter(Boolean).join('\n\n');
+  const text = [sys, depth, plan.dynamicSuffix, plan.postHistory].filter(Boolean).join('\n\n');
   return { tokens: estimateTokens(text), chars: text.length };
 }
 
@@ -155,8 +155,8 @@ function blockRow(block, index, preset) {
           <div class="block-cn">${escapeHTML(cn)}${block.content ? ` · ${block.content.length} 字` : ''}</div>
         </div>
         <div class="block-tools">
-          <button class="icon-btn xs" data-action="block-up" data-key="${key}" aria-label="上移 ${escapeHTML(label)}" title="上移"><span class="icon">${ICONS.up}</span></button>
-          <button class="icon-btn xs" data-action="block-down" data-key="${key}" aria-label="下移 ${escapeHTML(label)}" title="下移"><span class="icon">${ICONS.down}</span></button>
+          <button class="icon-btn xs${index === 0 ? ' is-edge' : ''}" data-action="block-up" data-key="${key}" aria-label="上移 ${escapeHTML(label)}" title="上移"><span class="icon">${ICONS.up}</span></button>
+          <button class="icon-btn xs${index === preset.blocks.length - 1 ? ' is-edge' : ''}" data-action="block-down" data-key="${key}" aria-label="下移 ${escapeHTML(label)}" title="下移"><span class="icon">${ICONS.down}</span></button>
           <button class="icon-btn xs" data-action="block-edit" data-key="${key}" aria-label="编辑 ${escapeHTML(label)}" aria-expanded="${open}" title="编辑内容"><span class="icon">${ICONS.edit}</span></button>
           <label class="switch" title="${block.enabled === false ? '点击启用' : '点击停用'}">
             <input type="checkbox" data-action="block-switch" data-key="${key}" ${block.enabled === false ? '' : 'checked'} aria-label="启用 ${escapeHTML(label)}">
@@ -168,7 +168,8 @@ function blockRow(block, index, preset) {
         ${block.custom ? `<input class="form-input block-label-input" data-field="label" data-key="${key}" value="${escapeHTML(block.label || block.key)}" placeholder="块名称" aria-label="块名称">` : ''}
         <textarea class="form-textarea" data-field="content" data-key="${key}" rows="5" placeholder="${block.key === 'main' ? '主提示词，支持 {{char}} / {{user}} 宏' : '这块要注入的内容…'}">${escapeHTML(block.content || '')}</textarea>
         ${block.key === 'chatHistory' ? '<p class="block-tip">这块控制「是否携带历史消息」，内容留空即可；位置决定历史消息插在序列的哪里。</p>' : ''}
-        ${block.key === 'chatExamples' || block.key === 'postHistory' ? '<p class="block-tip">每行一条示例：<code>user: …</code> / <code>char: …</code>。postHistory 会作为独立 system 消息放在历史之后。</p>' : ''}
+        ${block.key === 'chatExamples' ? '<p class="block-tip">每行一条示例：<code>user: …</code> / <code>char: …</code>，会作为独立示例消息注入。</p>' : ''}
+        ${block.key === 'postHistory' ? '<p class="block-tip">会作为独立 system 消息放在历史对话之后、本次输入之前，支持 <code>{{char}}</code> / <code>{{user}}</code> 宏。</p>' : ''}
       </div>
     </div>`;
 }
@@ -232,7 +233,7 @@ function renderRuleList() {
       <div class="empty-state empty-inline-state">
         <div class="empty-mark"><span class="icon">${ICONS.book}</span></div>
         <div class="empty-title">片段库还是空的</div>
-        <div class="empty-desc">载入 DeepSeek 4.1 Flash 推荐小说规则包，或新建一条自己的写作约束。</div>
+        <div class="empty-desc">载入推荐小说规则包，或新建一条自己的写作约束。</div>
         <div class="empty-actions">
           <button class="primary-btn" data-action="load-recommended"><span class="icon">${ICONS.plus}</span><span>载入推荐小说规则包</span></button>
           <button class="secondary-btn" data-action="new-rule">新建规则</button>
@@ -415,7 +416,7 @@ async function readJSONFile(file) {
 }
 
 function exportConfig() {
-  storage.downloadJSON(storage.buildConfigExport(state.getState()),
+  storage.downloadJSON(storage.buildConfigExport(state.getState(), state.viewScope().rules),
     `yetan-rules-${new Date().toISOString().slice(0, 10)}.json`);
   state.markConfigExported();
   renderAlerts();
@@ -620,9 +621,11 @@ export function initRules(confirmFn) {
     e.dataTransfer.effectAllowed = 'copy';
     e.dataTransfer.setData('text/plain', `rule:${card.dataset.ruleId}`);
     card.classList.add('is-dragging');
+    $('#block-list')?.classList.add('is-rule-dragging');
   });
   ruleList.addEventListener('dragend', (e) => {
     e.target.closest('[data-rule-id]')?.classList.remove('is-dragging');
+    $('#block-list')?.classList.remove('is-rule-dragging');
   });
 
   // 页面级动作（只处理规则书页自己的按钮）
@@ -699,6 +702,21 @@ export function initRules(confirmFn) {
       case 'import-config':
         pickFile('config');
         break;
+      case 'sort-cache-first': {
+        const preset = editingPreset();
+        if (!preset) break;
+        const dynamicKeys = new Set(['longMemory', 'lorebookAfter']);
+        const blocks = preset.blocks.map(b => ({ ...b }));
+        const front = blocks.filter(b => !dynamicKeys.has(b.key));
+        const moved = blocks.filter(b => dynamicKeys.has(b.key));
+        const histIdx = front.findIndex(b => b.key === 'chatHistory');
+        if (histIdx >= 0 && moved.length) {
+          front.splice(histIdx + 1, 0, ...moved);
+          state.updatePreset(preset.id, { blocks: front });
+          toast('已按缓存优先调整：动态记忆与触发世界书已移至历史之后');
+        }
+        break;
+      }
     }
   });
 }

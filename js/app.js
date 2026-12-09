@@ -90,8 +90,15 @@ document.addEventListener('click', (e) => {
 
   switch (action) {
     case 'send': chat.handleChatAction('send'); break;
+    case 'retry': chat.handleChatAction('retry', id); break;
     case 'scroll-bottom': chat.handleChatAction('scroll-bottom'); break;
     case 'reroll': chat.handleChatAction('reroll', id); break;
+    case 'edit-msg': chat.handleChatAction('edit-msg', id); break;
+    case 'save-edit-msg': chat.handleChatAction('save-edit-msg', id); break;
+    case 'cancel-edit-msg': chat.handleChatAction('cancel-edit-msg', id); break;
+    case 'delete-msg': chat.handleChatAction('delete-msg', id); break;
+    case 'fork-msg': chat.handleChatAction('fork-msg', id); break;
+    case 'load-more-messages': chat.handleChatAction('load-more-messages'); break;
     case 'variant-prev': chat.handleChatAction('variant-prev', id); break;
     case 'variant-next': chat.handleChatAction('variant-next', id); break;
     case 'insert-pair': chat.handleChatAction('insert-pair', null, el); break;
@@ -103,6 +110,7 @@ document.addEventListener('click', (e) => {
     case 'goto-characters': router.navigate('characters'); break;
     case 'open-drawer': openDrawer(); break;
     case 'close-drawer': closeDrawer(); break;
+    case 'import-character': characters.handleCharacterAction('import-character'); break;
     case 'new-character':
       characters.openCharacterModal();
       closeDrawer();
@@ -146,6 +154,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 // ---- 启动 ----
+await state.hydrate();
 paintIcons();
 chat.initChat(openConfirm);
 characters.initCharacters(openConfirm);
@@ -161,6 +170,7 @@ state.subscribe((_s, hint) => {
   renderSidebar();
   const page = router.currentPage();
   if (hint === 'characters') {
+    chat.resetVisibleLimit?.();
     if (page === 'characters') characters.renderCharacters();
     if (page === 'chat') chat.renderChat();
     // 切换角色后，规则书 / 世界书页要跟着切到该角色的那一套

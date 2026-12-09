@@ -1,5 +1,8 @@
-// storage.js — localStorage 读写与自愈
+// storage.js — localStorage 热存储与自愈 + IndexedDB 冷数据分离协同
+import * as idb from './idb.js';
+
 const KEY = 'tavo-web:v1';
+const isDataAvatar = (v) => typeof v === 'string' && /^data:image\//i.test(v);
 
 /**
  * 规则片段的注入位置。字段名与社区（SillyTavern）习惯保持一致，便于导入导出。
@@ -115,7 +118,6 @@ export const BUILTIN_RULES = [
     scope: 'global',
     boundCharacterIds: [],
     builtin: true,
-    rev: 2,
     enabled: false,
   },
   {
@@ -281,6 +283,8 @@ export function defaultUsage() {
     promptTokens: 0,
     completionTokens: 0,
     totalTokens: 0,
+    cacheHitTokens: 0,
+    cacheMissTokens: 0,
     days: {},
     recent: [],
     updatedAt: 0,
@@ -500,6 +504,8 @@ export function defaultState() {
       // 超出历史窗口时，静默把最旧的若干轮压缩成长期记忆快照
       autoSummary: true,
       summaryTurns: 10,
+      // 缓存优先分层：把高频变化的长期记忆与触发世界书移至历史之后，最大化前缀缓存命中
+      cacheFirst: false,
       // 聊天区背景使用当前角色上传的图片（叠加暗色遮罩）
       chatBackground: true,
     },
@@ -755,6 +761,57 @@ export function load() {
   }
 }
 
+export function hasRawKey() {
+  try { return localStorage.getItem(KEY) !== null; } catch (_) { return false; }
+}
+
+/**
+ * 剥离冷数据（conversations / character.sessions / Base64 头像）以便轻量写入 localStorage。
+ * 头像用 '__idb__' 标记占位，重载时从 IndexedDB 恢复。
+ */
+export function dehydrateHot(state) {
+  const protoAvatar = state.protagonist?.avatar || '';
+  return {
+    ...state,
+    protagonist: {
+      ...(state.protagonist || defaultProtagonist()),
+      avatar: isDataAvatar(protoAvatar) ? '__idb__' : protoAvatar,
+    },
+    characters: (state.characters || []).map((c) => {
+      const charAvatar = c.avatar || '';
+      const scopedProto = c.scoped?.protagonist;
+      const scopedAvatar = scopedProto?.avatar || '';
+      return {
+        ...c,
+        avatar: isDataAvatar(charAvatar) ? '__idb__' : charAvatar,
+        sessions: [],
+        ...(c.scoped ? {
+          scoped: {
+            ...c.scoped,
+            protagonist: {
+              ...scopedProto,
+              avatar: isDataAvatar(scopedAvatar) ? '__idb__' : scopedAvatar,
+            },
+          },
+        } : {}),
+      };
+    }),
+    conversations: {},
+    idbCold: true,
+  };
+}
+
+export function saveHot(state) {
+  if (!idb.isSupported()) return save(state);
+  try {
+    localStorage.setItem(KEY, JSON.stringify(dehydrateHot(state)));
+    return true;
+  } catch (err) {
+    console.warn('[storage] 热配置写入失败', err);
+    return false;
+  }
+}
+
 export function save(state) {
   try {
     localStorage.setItem(KEY, JSON.stringify(state));
@@ -767,6 +824,7 @@ export function save(state) {
 
 export function clear() {
   try { localStorage.removeItem(KEY); } catch (err) { console.warn(err); }
+  idb.clearAll();
 }
 
 /** 触发一次浏览器下载（纯前端，不上传任何数据） */
@@ -792,7 +850,8 @@ export function exportData(state, includeKey = false) {
  * 只导出规则资产（预设 + 规则片段），体积小、适合分享。
  * 与整库备份分开，避免把 API Key 和聊天记录一起发出去。
  */
-export function buildConfigExport(state) {
+export function buildConfigExport(state, rulesOverride = null) {
+  const rules = Array.isArray(rulesOverride) ? rulesOverride : (state.rules || []);
   return {
     kind: 'yetan-rules-config',
     version: 1,
@@ -810,7 +869,7 @@ export function buildConfigExport(state) {
       builtin: !!p.builtin,
       isDefault: !!p.isDefault,
     })),
-    rules: (state.rules || []).map(r => ({
+    rules: rules.map(r => ({
       name: r.name,
       content: r.content,
       position: r.position,

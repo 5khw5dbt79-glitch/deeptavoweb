@@ -44,10 +44,10 @@ function updateEstimate() {
   const plan = state.buildPresetPlan(char, state.activeMessages(), '', settings);
   const sys = plan
     ? composePlanParts(plan, settings.promptCharLimit).join('\n\n')
-    : buildSystem(char, buckets, settings, world, state.activePresetText(char));
-  // 历史底部的规则是以独立 system 消息注入的，也要算进设定开销
+    : buildSystem(char, buckets, settings, world, state.activePresetText(char), state.scopeOf(char.id).protagonist?.name?.trim() || '');
+  // 历史底部的规则与缓存后置块是以独立 system 消息注入的，也要算进设定开销
   const depthRules = plan ? (plan.depthRules || []) : (buckets.depth || []);
-  const depthText = depthRules.map(r => r.text).join('\n');
+  const depthText = [depthRules.map(r => r.text).join('\n'), plan?.dynamicSuffix || ''].filter(Boolean).join('\n');
 
   let recent = state.activeMessages().filter(m => m.status !== 'error' && m.content)
     .slice(-historyLimit(settings));
@@ -80,9 +80,30 @@ function renderTokenStats() {
     `<div class="token-card"><div class="token-label">${label}</div><div class="token-value">${value}<span class="token-unit">${unit}</span></div></div>`
   ).join('');
 
+  const hit = Number(u.cacheHitTokens) || 0;
+  const miss = Number(u.cacheMissTokens) || 0;
+  const cacheDenom = hit + miss;
+  const hitRate = cacheDenom > 0 ? Math.round((hit / cacheDenom) * 100) : 0;
+  const cacheBar = cacheDenom > 0
+    ? `<div class="token-cache-bar">
+        <div class="token-cache-meta">
+          <span>上下文缓存命中率 <strong>${hitRate}%</strong></span>
+          <span>命中 ${num(hit)} · 未命中 ${num(miss)}</span>
+        </div>
+        <div class="token-cache-track"><div class="token-cache-fill" style="width:${hitRate}%"></div></div>
+      </div>`
+    : '';
+
   const days = Object.entries(u.days || {}).sort((a, b) => b[0].localeCompare(a[0])).slice(0, 7);
+  const maxDay = Math.max(1, ...days.map(([, v]) => Number(v.totalTokens) || 0));
+  const bars = days.length
+    ? `<div class="token-bars" aria-hidden="true">${days.slice().reverse().map(([day, v]) => {
+      const pct = Math.max(6, Math.round(((Number(v.totalTokens) || 0) / maxDay) * 100));
+      return `<div class="token-bar-col" title="${day}: ${num(v.totalTokens)} tokens"><div class="token-bar" style="height:${pct}%"></div><span>${day.slice(5)}</span></div>`;
+    }).join('')}</div>`
+    : '';
   $('#token-days').innerHTML = days.length
-    ? '<div class="token-days-title">最近使用</div>' + days.map(([day, v]) =>
+    ? cacheBar + '<div class="token-days-title">最近使用</div>' + bars + days.map(([day, v]) =>
       `<div class="token-day"><span>${day}</span><span>${num(v.totalTokens)} tokens · ${num(v.requests)} 次</span></div>`).join('')
     : '<p class="form-help">还没有记录。发送一条消息后，这里会显示 API 返回的真实 token 数。</p>';
 }
@@ -166,6 +187,20 @@ async function runConnectionTest() {
   }
 }
 
+function syncBudgetFields(s) {
+  $('#setting-maxtokens').value = s.maxTokens || '';
+  $('#setting-history-turns').value = s.historyTurns ?? 30;
+  $('#setting-context').value = s.contextLimit;
+  $('#context-value').textContent = s.contextLimit;
+  $('#setting-history-char').value = s.historyCharLimit ?? 0;
+  $('#setting-world-limit').value = s.worldEntryLimit ?? 3;
+  $('#setting-prompt-char').value = s.promptCharLimit ?? 0;
+  document.querySelectorAll('.preset-btn').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.preset === s.usagePreset);
+  });
+  updateEstimate();
+}
+
 export function renderSettings() {
   const s = state.getState().settings;
   $('#setting-baseurl').value = s.baseURL;
@@ -175,23 +210,15 @@ export function renderSettings() {
   $('#temp-value').textContent = Number(s.temperature).toFixed(2);
   $('#setting-topp').value = s.topP ?? 1;
   $('#topp-value').textContent = Number(s.topP ?? 1).toFixed(2);
-  $('#setting-maxtokens').value = s.maxTokens || '';
-  $('#setting-history-turns').value = s.historyTurns ?? 30;
   $('#setting-auto-summary').checked = s.autoSummary !== false;
-  $('#setting-context').value = s.contextLimit;
-  $('#context-value').textContent = s.contextLimit;
+  const cacheFirstEl = $('#setting-cache-first');
+  if (cacheFirstEl) cacheFirstEl.checked = !!s.cacheFirst;
   $('#setting-stream').checked = s.stream !== false;
   $('#setting-chat-bg').checked = s.chatBackground !== false;
   $('#setting-include-usage').checked = s.includeUsage !== false;
   $('#setting-prefix').value = s.systemPrefix || '';
   $('#setting-suffix').value = s.systemSuffix || '';
-  $('#setting-history-char').value = s.historyCharLimit ?? 0;
-  $('#setting-world-limit').value = s.worldEntryLimit ?? 3;
-  $('#setting-prompt-char').value = s.promptCharLimit ?? 0;
-  document.querySelectorAll('.preset-btn').forEach(btn => {
-    btn.classList.toggle('active', btn.dataset.preset === s.usagePreset);
-  });
-  updateEstimate();
+  syncBudgetFields(s);
   renderTokenStats();
 }
 
@@ -202,7 +229,8 @@ function applyPreset(name) {
   for (const k of BUDGET_KEYS) patch[k] = preset[k];
   patch.usagePreset = name;
   state.updateSettings(patch);
-  renderSettings();
+  // 只同步用量相关控件，避免覆盖用户在上方尚未保存的 API / 模型等表单改动
+  syncBudgetFields(state.getState().settings);
   note(`已切换到「${preset.label}」档`);
 }
 
@@ -238,6 +266,7 @@ export function initSettings(confirmFn) {
       historyTurns,
       contextLimit: context,
       autoSummary: fd.get('autoSummary') === 'on',
+      cacheFirst: fd.get('cacheFirst') === 'on',
       stream: fd.get('stream') === 'on',
       chatBackground: fd.get('chatBackground') === 'on',
       includeUsage: fd.get('includeUsage') === 'on',
@@ -262,8 +291,8 @@ export function initSettings(confirmFn) {
       confirmFn?.(
         '导入备份',
         `将用这份备份替换当前全部数据（${next.characters.length} 个角色、${next.presets.length} 套预设、${next.rules.length} 条规则）。当前内容不会保留，建议先导出。`,
-        () => {
-          state.applyBackup(next);
+        async () => {
+          await state.applyBackup(next);
           renderSettings();
           note('备份已导入');
         },

@@ -262,3 +262,60 @@
 - 切分改为先 match 三类 token 再逐段转义，避免 HTML 标签被二次处理
 
 测试：`e2e-rp.mjs` 51 项（新增「角色叙述自动着绿」「玩家普通文字不着绿」）。全量 **323 条 e2e + 30 条冒烟 + 8 条注入断言**通过。
+
+---
+
+## 14. 功能修复、流式性能与移动端优化验收（2026-12-10）
+
+围绕代码审查定位的交互漏洞、流式性能瓶颈与窄屏体验进行集中优化：
+
+1. **交互与功能修复**：
+   - 失败消息「重试」按钮接入 `retryMessage` 原地重发（`chat.js` / `app.js`），与 `sendMessage` / `rerollMessage` 共用 `runChatCompletion` 执行器。
+   - 设置页切换「省流 / 均衡 / 完整」改用 `syncBudgetFields` 局部同步预算控件，不再覆盖上方尚未保存的 API Key、模型等表单改动。
+   - `restoreSession()` 改为先移出目标项再用 `unshift` 归档当前会话，修复满额 10 段归档时排序倒置与末尾误截断问题。
+   - `buildConfigExport` 支持传入当前作用域规则（`state.viewScope().rules`），规则页导出跟随「设定范围」。
+   - `insertPair` 选中文本包裹后光标停在右符号之后；`block-up`/`block-down` 边界添加 `.is-edge` 视觉态；拆清 `chatExamples` 与 `postHistory` 提示并清理过时文案与重复属性。
+2. **流式性能与移动端细节**：
+   - `patchMessage(..., { persist })` 支持流式期间内存更新 + 1500ms 节流持久化 + `requestAnimationFrame` 帧合并渲染 + `.is-streaming` 直跳滚动。
+   - 新增 `appendMessageNodes` 与 `refreshMessageNode`（带 `.no-anim`），发送与流式结束不再重建历史消息列表，Reroll 开始时立即隐藏工具栏。
+   - 弹窗最大高度统一改用 `var(--app-height, 100dvh)`，修复 `.rp-key:hover`、短文本 `autoGrow` 滚动条隐藏、`320px` 头部截断、`32×32px` 触控热区、`.composer-tools` 自动换行与 `--text-muted` 对比度微调（`#84848d`）。
+
+**实测结果（Windows / Edge Playwright，最终代码编辑后全量跑通）**：
+- 新增专项验证（`verify-fixes.mjs`）：**17/17 通过**（覆盖重试、包裹光标、不覆盖表单、满额归档排序、边界类、作用域导出、20 分片仅 3 次 `localStorage` 写入、历史消息 DOM 引用保持不变）。
+- 原有全量回归：**323 条 e2e + 30 条 UI 冒烟 + 8 条注入断言全部通过**（13/13 脚本零失败、无意外控制台报错）。
+
+---
+
+## 15. 存储冷热分离、上下文缓存分层、长对话 RP 交互与 UI 升级验收（2026-12-10）
+
+1. **存储层冷热分离（`js/idb.js` + `storage.js` + `state.js`）**：
+   - 将 `conversations`、`character.sessions`、Base64 头像迁移到 `IndexedDB`（`tavo-web-db`），`localStorage` 仅保留轻量配置与角色元数据（`idbCold: true`）。
+   - 消息变更仅异步增量写对应 `characterId` 的 IndexedDB 记录，彻底免除流式分片对 `localStorage` 的序列化开销；启动 `state.hydrate()` 自动迁移老数据及测试直接写入 `localStorage` 的数据。
+2. **上下文缓存分层与命中率统计（`api.js` / `state.js` / `rules.js` / `settings.js`）**：
+   - `normalizeUsage` 与 `recordUsage` 解析并累计 `prompt_cache_hit_tokens` / `prompt_cache_miss_tokens`（兼容 `prompt_tokens_details.cached_tokens`）。
+   - 设置页新增「缓存命中率」进度条与最近 7 日柱状条（保留 4 张核心 `.token-card`）；新增「缓存优先分层」开关与预设区一键「缓存优先排序」。
+3. **长对话分页与 RP 核心交互（`chat.js` / `state.js` / `icons.js`）**：
+   - 聊天区默认渲染最近 50 条消息并支持点击「加载更早消息」（每次 +40 并保持滚动位置）；每条消息支持原地编辑、单条删除、以及从分支点分叉新对话（自动归档原完整对话）。
+4. **4 维度 UI 与移动端视觉升级（`variables.css` / `layout.css` / `components.css` / `responsive.css` / `scope.js` / `preview.js`）**：
+   - 暖炭黑基底 `#0E1014` + 毛玻璃层级 + 高对比度三色 RP 正文；双层聊天背景遮罩、右对齐用户胶囊、规则拖拽槽高亮、吸顶作用域色点与独立徽章、设置页分段控制器、Dry Run 按角色色条与裁剪提示、`<768px` 底抽屉弹窗及 `44×44px` 无遮挡扩展触控热区。
+
+**实测结果（最终编辑后跑通）**：
+- 新增架构与交互专项验证（`verify-fixes.mjs`）：**25/25 通过**（覆盖 IndexedDB 冷热分离与重载水合、20 分片 0 次写入 `localStorage`、缓存优先排序与 75% 命中率展示、65 条消息分页、原地编辑与分叉）。
+- 原有全量 13 套端到端回归：**323 条 e2e + 30 条冒烟 + 8 条注入断言全部通过**，无意外控制台错误。
+
+---
+
+## 16. SillyTavern PNG（V2 / V3）与 JSON 角色卡导入验收（2026-12-10）
+
+1. **纯原生二进制/JSON 解析（`js/chara-io.js`）**：
+   - 使用 `DataView` 遍历 PNG `tEXt` 与未压缩 `iTXt` 数据块，优先读取 V3 `ccv3` 并兼容 V2 `chara`，经 `TextDecoder('utf-8')` 安全解码避免中文乱码。
+   - 统一归一化 V1 / V2 / V3 字段：`description`、`personality`、`scenario`、`system_prompt` 合并映射到 `systemPrompt`，`creator_notes` / `personality` / `description` 摘要映射到 `description`，`first_mes` 映射到 `greeting`，并将数组或对象字典格式的 `character_book.entries` 导入为该角色独立的 `scoped.worldBooks`。
+2. **角色页导入流程与 3 项防踩坑（`characters.js` / `index.html` / `app.js` / `state.js` / `api.js`）**：
+   - 导入 PNG 时直接复用 `avatar.js` 的 `processAvatarFile` 压缩提取 WebP 头像（头像压缩失败时不阻断角色文字与世界书导入）。
+   - `#chara-card-file` 设置 `accept="image/png,application/json,.png,.json"` 兼容 iOS Safari「文件」App；纯 PNG 缺失 `chara`/`ccv3` 元数据时提示微信/社交软件转发导致元数据被抹除及恢复建议。
+   - 统一在 `state.js`（开场白入库、预设 `charDescription` / `charPersonality`、世界书注入）与 `api.js`（`replaceMacros` 处理非预设 `buildSystem` 及历史消息组装）展开 `{{char}}` / `{{user}}` 宏。
+
+**实测结果（最终编辑后跑通）**：
+- 新增角色卡导入专项验证（`verify-chara-io.mjs`）：**15/15 通过**（覆盖 PNG V3 优先 V2、UTF-8 中文解码、头像自动压缩提取、`character_book` 独立世界书映射与跨刷新保留、微信转发损坏/纯 PNG 错误引导、V1 JSON 字典式世界书、预设/无预设与开场白 `{{char}}`/`{{user}}` 宏展开、320px 窄屏无横向溢出）。
+- `verify-fixes.mjs`：**25/25 通过**。
+- 原有全量 13 套端到端回归：**323 条 e2e + 30 条冒烟 + 8 条注入断言全部通过**（`13/13` 脚本零失败，无意外控制台错误）。

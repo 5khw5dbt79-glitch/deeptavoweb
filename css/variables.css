@@ -1,22 +1,28 @@
 /* variables.css — 设计 token */
 :root {
-  /* 中性 ramp（墨面） */
-  --bg: #121214;
-  --surface: #1b1b1e;
-  --surface-raised: #242428;
-  --surface-hover: #2a2a2e;
+  /* 低饱和暖炭黑基底 + 半透明层级 */
+  --bg: #0e1014;
+  --surface: #161920;
+  --surface-glass: rgba(22, 25, 32, .8);
+  --surface-raised: #1e222b;
+  --surface-hover: #262b36;
   --border: rgba(255, 255, 255, .08);
   --border-strong: rgba(255, 255, 255, .14);
 
   /* 文字三角色 */
-  --text-primary: #ededf0;
-  --text-secondary: #a6a6ad;
-  --text-muted: #6e6e76;
+  --text-primary: #e4e6eb;
+  --text-secondary: #a6adb9;
+  --text-muted: #8a919e;
 
   /* 强调（暖琥珀） */
   --accent: #e0b872;
-  --accent-text: #e9c98e;
+  --accent-text: #e8b86d;
   --accent-soft: rgba(224, 184, 114, .12);
+
+  /* RP 三色排版 */
+  --rp-quote: #e8b86d;
+  --rp-inner: #7da6d8;
+  --rp-action: #8fb39b;
 
   /* 语义 */
   --error: #d98a7a;

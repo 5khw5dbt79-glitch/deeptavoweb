@@ -95,10 +95,16 @@
             <h1 class="page-title">角色</h1>
             <p class="page-subtitle" id="character-count">共 0 个角色</p>
           </div>
-          <button class="primary-btn" data-action="new-character">
-            <span class="icon" data-icon="plus"></span><span>新建角色</span>
-          </button>
+          <div class="char-header-actions">
+            <button class="secondary-btn sm-btn" data-action="import-character">
+              <span class="icon" data-icon="upload"></span><span>导入角色卡</span>
+            </button>
+            <button class="primary-btn sm-btn" data-action="new-character">
+              <span class="icon" data-icon="plus"></span><span>新建角色</span>
+            </button>
+          </div>
         </header>
+        <input type="file" id="chara-card-file" accept="image/png,application/json,.png,.json" hidden>
         <div class="character-grid" id="character-grid"></div>
       </section>
 
@@ -171,6 +177,7 @@
             <div class="preset-io-row">
               <button class="link-btn" data-action="import-preset"><span class="icon" data-icon="upload"></span>导入 SillyTavern 预设</button>
               <button class="link-btn" data-action="export-preset"><span class="icon" data-icon="download"></span>导出当前预设</button>
+              <button class="link-btn" data-action="sort-cache-first" title="将长期记忆与触发世界书后置到历史之后，保护静态前缀缓存"><span class="icon" data-icon="refresh"></span>缓存优先排序</button>
             </div>
 
             <div class="preset-fields" id="preset-fields">
@@ -285,7 +292,11 @@
               <span>超出窗口时自动归档早期剧情</span>
             </label>
             <p class="form-help">把最旧的若干轮静默压缩成 200 字以内的结构化快照写入长期记忆，再从历史里剔除原文（每次约消耗一次很小的请求）。</p>
-            <p class="form-help cache-note">提示：系统提示词 + 常驻世界书 + 角色卡 + 规则 + 主角外貌的顺序固定且不含时间戳，DeepSeek 的上下文缓存更容易命中，输入计费可低至 1 折。</p>
+            <label class="checkbox-row" for="setting-cache-first" style="margin-top:10px">
+              <input type="checkbox" id="setting-cache-first" name="cacheFirst">
+              <span>缓存优先分层（动态条目后置到历史之后）</span>
+            </label>
+            <p class="form-help cache-note">开启后将「长期记忆」与「触发世界书」后置到历史对话之后，保证前置设定与历史 KV 缓存不被每次关键词触发或归档打断。</p>
           </div>
 
           <div class="usage-box">

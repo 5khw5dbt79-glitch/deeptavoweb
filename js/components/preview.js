@@ -36,6 +36,7 @@ export function openPreview({ preset = null } = {}) {
   const messages = assembleMessages(
     char, history, SAMPLE_INPUT, settings.contextLimit || 20,
     buckets, settings, world, state.activePresetText(char), plan,
+    state.scopeOf(char.id).protagonist?.name?.trim() || '',
   );
 
   const perMessage = messages.map(m => ({ ...m, tokens: estimateTokens(m.content) }));
@@ -86,15 +87,19 @@ export function openPreview({ preset = null } = {}) {
   warnBox.innerHTML = warnings.map(([kind, text]) => `
     <div class="prev-warn prev-warn-${kind}"><span class="prev-warn-dot"></span><span>${escapeHTML(text)}</span></div>`).join('');
 
-  $('#preview-messages').innerHTML = perMessage.map((m, i) => `
-    <article class="prev-msg" data-role="${m.role}">
+  $('#preview-messages').innerHTML = perMessage.map((m, i) => {
+    const isTrimmed = m.content.includes('（部分设定因字符预算已省略）');
+    return `
+    <article class="prev-msg${isTrimmed ? ' is-trimmed' : ''}" data-role="${m.role}">
       <div class="prev-msg-head">
         <span class="prev-role">${ROLE_LABEL[m.role] || m.role}</span>
         <span class="prev-idx">#${i + 1}</span>
+        ${isTrimmed ? '<span class="prev-trim-tag">预算已裁剪</span>' : ''}
         <span class="prev-tokens">≈ ${m.tokens.toLocaleString('zh-CN')} tokens</span>
       </div>
       <pre class="prev-msg-body">${escapeHTML(m.content)}</pre>
-    </article>`).join('');
+    </article>`;
+  }).join('');
 
   root.hidden = false;
   const panel = root.querySelector('.preview-panel');

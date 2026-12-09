@@ -63,14 +63,30 @@
   .rules-workbench[data-tab="rules"] .wb-col-presets { display: none; }
 }
 
+/* 窄屏表单弹窗改为底抽屉（Bottom Sheet），告警弹窗维持居中 */
+@media (max-width: 767px) {
+  .modal-root:not(#confirm-modal) { padding: 0; align-items: flex-end; }
+  .modal:not(.modal-sm) {
+    max-width: 100%;
+    max-height: calc(var(--app-height, 100dvh) * .85);
+    border-radius: var(--r-modal) var(--r-modal) 0 0;
+  }
+  .modal:not(.modal-sm)::before {
+    content: ""; display: block; width: 36px; height: 4px;
+    margin: 10px auto 2px; border-radius: 999px; background: var(--border-strong);
+  }
+}
+
 @media (max-width: 560px) {
   .preview-root { padding: 0; align-items: flex-end; }
-  .preview-panel { width: 100%; max-height: 92vh; border-radius: var(--r-modal) var(--r-modal) 0 0; padding: var(--sp-4) var(--sp-4) var(--sp-3); }
+  .preview-panel { width: 100%; max-height: calc(var(--app-height, 100dvh) * .92); border-radius: var(--r-modal) var(--r-modal) 0 0; padding: var(--sp-4) var(--sp-4) calc(var(--sp-3) + env(safe-area-inset-bottom)); }
   .preview-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .page-header-rules { flex-direction: column; align-items: stretch; gap: var(--sp-3); }
-  .page-header-actions { justify-content: flex-start; }
+  .page-header-actions, .char-header-actions { justify-content: flex-start; }
   .wb-col { padding: var(--sp-4); }
   .seq-hint { display: none; }
+  .modal-head { padding: var(--sp-3) var(--sp-4) var(--sp-3); }
+  .modal-body { padding: 0 var(--sp-4) calc(var(--sp-5) + env(safe-area-inset-bottom)); }
 }
 
 /* ---- iOS：安全区、软键盘与输入缩放 ---- */
@@ -86,12 +102,20 @@
   }
   /* iOS Safari 在字号 < 16px 的输入框聚焦时会自动放大页面 */
   .composer-input, .form-input, .form-textarea, .form-select,
-  #appearance-tag-input, #preset-name-input, #preset-desc-input, #appearance-tag-input {
+  #appearance-tag-input, #preset-name-input, #preset-desc-input {
     font-size: 16px;
   }
+  .modal-root { padding-bottom: calc(var(--sp-4) + env(safe-area-inset-bottom)); }
+  .message-text { font-size: 16px; }
   .message-tools { opacity: 1; }
+  .message-tools .icon-btn,
+  .block-tools .icon-btn,
+  .rule-actions .icon-btn { width: 32px; height: 32px; }
+  .icon-btn, .block-grip, .switch { position: relative; }
+  .icon-btn::after, .block-grip::after { content: ""; position: absolute; inset: -6px; }
+  .switch input { inset: -11px -4px; }
   .composer-tools { gap: 5px; }
-  .rp-key { height: 30px; padding: 0 9px; font-size: 14px; }
+  .rp-key { height: 28px; padding: 0 9px; font-size: 13px; }
 
   /* 键盘弹出：收起底部导航栏，把整页高度让给键盘 */
   body.kb-open .tabbar { display: none !important; }

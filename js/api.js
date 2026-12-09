@@ -21,7 +21,7 @@ export function estimateTokens(text = '') {
   return Math.ceil(cjk + other * 0.3);
 }
 
-/** 从 API 响应中提取 usage，兼容 OpenAI / DeepSeek 常见字段命名 */
+/** 从 API 响应中提取 usage，兼容 OpenAI / DeepSeek 常见字段命名（含缓存命中指标） */
 export function normalizeUsage(raw) {
   const pick = (...keys) => {
     for (const key of keys) {
@@ -33,8 +33,12 @@ export function normalizeUsage(raw) {
   const promptTokens = pick('prompt_tokens', 'promptTokens', 'input_tokens', 'inputTokens');
   const completionTokens = pick('completion_tokens', 'completionTokens', 'output_tokens', 'outputTokens');
   const totalTokens = pick('total_tokens', 'totalTokens') || promptTokens + completionTokens;
+  const cacheHitTokens = pick('prompt_cache_hit_tokens', 'cacheHitTokens')
+    || (Number.isFinite(Number(raw?.prompt_tokens_details?.cached_tokens)) ? Math.max(0, Math.floor(Number(raw.prompt_tokens_details.cached_tokens))) : 0);
+  const cacheMissTokens = pick('prompt_cache_miss_tokens', 'cacheMissTokens')
+    || (cacheHitTokens > 0 && promptTokens >= cacheHitTokens ? promptTokens - cacheHitTokens : 0);
   if (!promptTokens && !completionTokens && !totalTokens) return null;
-  return { promptTokens, completionTokens, totalTokens };
+  return { promptTokens, completionTokens, totalTokens, cacheHitTokens, cacheMissTokens };
 }
 
 function endpoint(settings) {
@@ -191,22 +195,32 @@ function rulesObject(rules) {
   };
 }
 
+/** 展开 {{char}} / {{user}} 宏（供未启用预设与角色开场白兜底） */
+export function replaceMacros(text = '', character = null, userName = '') {
+  const charName = character?.name?.trim() || '角色';
+  const player = String(userName || '').trim() || '你';
+  return String(text || '')
+    .replace(/\{\{\s*char\s*\}\}/gi, charName)
+    .replace(/\{\{\s*user\s*\}\}/gi, player);
+}
+
 /**
  * 组装 system 提示词（未启用预设时使用）。
  * 顺序：系统顶部规则 → 全局前缀 → 主提示词 → 角色设定 →（世界书 + 角色后规则，按预算裁剪）→ 全局后缀。
  */
-export function buildSystem(character, rules, settings, worldText = '', presetText = '') {
+export function buildSystem(character, rules, settings, worldText = '', presetText = '', userName = '') {
   const r = rulesObject(rules);
+  const expand = (val) => replaceMacros(val, character, userName);
   const parts = [];
-  if (r.top.trim()) parts.push(r.top.trim());
-  if (settings.systemPrefix?.trim()) parts.push(settings.systemPrefix.trim());
+  if (r.top.trim()) parts.push(expand(r.top.trim()));
+  if (settings.systemPrefix?.trim()) parts.push(expand(settings.systemPrefix.trim()));
   // 对话预设相当于 APP 的 Main Prompt，置于角色定义之前决定整体叙事风格
-  if (presetText?.trim()) parts.push(presetText.trim());
-  parts.push(character.systemPrompt || '你是一个角色扮演助手，请以角色身份回应。');
-  const extra = [worldText, r.charAfter].filter(v => v?.trim()).map(v => v.trim()).join('\n\n');
+  if (presetText?.trim()) parts.push(expand(presetText.trim()));
+  parts.push(expand(character?.systemPrompt || '你是一个角色扮演助手，请以角色身份回应。'));
+  const extra = [worldText, r.charAfter].filter(v => v?.trim()).map(v => expand(v.trim())).join('\n\n');
   const trimmed = trimByBudget(extra, Math.max(0, Number(settings.promptCharLimit) || 0));
   if (trimmed) parts.push(trimmed);
-  if (settings.systemSuffix?.trim()) parts.push(settings.systemSuffix.trim());
+  if (settings.systemSuffix?.trim()) parts.push(expand(settings.systemSuffix.trim()));
   return parts.join('\n\n');
 }
 
@@ -283,7 +297,8 @@ export function sanitizeForApi(text = '') {
  * 按预设块顺序组装完整请求消息。预览面板与实际请求共用这一份逻辑，
  * 保证「预览到的」和「真正发出去的」一致。
  */
-export function assembleMessages(character, history, userInput, contextLimit, rules, settings, worldText, presetText = '', plan = null) {
+export function assembleMessages(character, history, userInput, contextLimit, rules, settings, worldText, presetText = '', plan = null, userName = '') {
+  const resolvedUser = plan?.userName || userName || '你';
   const limit = historyLimit(settings);
   let recent = history.filter(m => m.status !== 'error' && m.content).slice(-limit);
   // 历史字符上限：超限时从最早的开始丢弃，至少保留最近一条
@@ -293,13 +308,16 @@ export function assembleMessages(character, history, userInput, contextLimit, ru
     while (recent.length > 1 && total() > charLimit) recent.shift();
   }
   const historyMessages = recent
-    .map(m => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: sanitizeForApi(m.content) }))
+    .map(m => ({
+      role: m.role === 'assistant' ? 'assistant' : 'user',
+      content: replaceMacros(sanitizeForApi(m.content), character, resolvedUser),
+    }))
     .filter(m => m.content);
 
   // 未启用预设：走原有拼接（系统顶部规则 → 前缀 → 主提示词 → 角色 → 世界书+角色后规则 → 后缀）
   if (!plan) {
     const r = rulesObject(rules);
-    const messages = [{ role: 'system', content: buildSystem(character, r, settings, worldText, presetText) }];
+    const messages = [{ role: 'system', content: buildSystem(character, r, settings, worldText, presetText, resolvedUser) }];
     messages.push(...insertDepthRules(historyMessages, r.depth));
     messages.push({ role: 'user', content: sanitizeForApi(userInput) });
     return messages;
@@ -311,6 +329,7 @@ export function assembleMessages(character, history, userInput, contextLimit, ru
   if (systemText) messages.push({ role: 'system', content: systemText });
   for (const ex of plan.examples || []) messages.push({ role: ex.role, content: ex.content });
   if (plan.useHistory !== false) messages.push(...insertDepthRules(historyMessages, plan.depthRules));
+  if (plan.dynamicSuffix?.trim()) messages.push({ role: 'system', content: plan.dynamicSuffix.trim() });
   if (plan.postHistory?.trim()) messages.push({ role: 'system', content: plan.postHistory.trim() });
   messages.push({ role: 'user', content: sanitizeForApi(userInput) });
   return messages;
@@ -338,7 +357,7 @@ function clamp(n, min, max, fallback) {
  * @param {(usage:{promptTokens:number,completionTokens:number,totalTokens:number})=>void} opts.onUsage API 返回的用量回调
  * @returns {Promise<string>} 完整回复
  */
-export async function streamChat({ settings, character, rulesText = '', worldText = '', presetText = '', plan = null, history, userInput, signal, onDelta, onUsage }) {
+export async function streamChat({ settings, character, rulesText = '', worldText = '', presetText = '', plan = null, history, userInput, userName = '', signal, onDelta, onUsage }) {
   if (!settings.apiKey || !settings.apiKey.trim()) {
     throw new APIError('尚未配置 API Key，请前往设置页填写', 'no_key');
   }
@@ -346,7 +365,7 @@ export async function streamChat({ settings, character, rulesText = '', worldTex
   const stream = settings.stream !== false;
   const body = {
     model: (settings.model || 'deepseek-chat').trim(),
-    messages: assembleMessages(character, history, userInput, settings.contextLimit || 20, rulesText, settings, worldText, presetText, plan),
+    messages: assembleMessages(character, history, userInput, settings.contextLimit || 20, rulesText, settings, worldText, presetText, plan, userName),
     temperature: clamp(settings.temperature, 0, 5, 1.05),
     top_p: clamp(settings.topP ?? 1, 0, 1, 1),
     stream,
