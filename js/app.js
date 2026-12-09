@@ -70,7 +70,10 @@ function onRoute(page) {
     el.classList.toggle('active', el.dataset.route === `#/${page}`);
   });
   closeDrawer();
-  if (page === 'chat') chat.renderChat();
+  if (page === 'chat') {
+    chat.renderChat();
+    chat.syncChatMacrosIfNeeded();
+  }
   else if (page === 'characters') characters.renderCharacters();
   else if (page === 'world') world.renderWorld();
   else if (page === 'rules') rules.renderRules();
@@ -102,6 +105,9 @@ document.addEventListener('click', (e) => {
     case 'variant-prev': chat.handleChatAction('variant-prev', id); break;
     case 'variant-next': chat.handleChatAction('variant-next', id); break;
     case 'insert-pair': chat.handleChatAction('insert-pair', null, el); break;
+    case 'help-think': chat.handleChatAction('help-think'); break;
+    case 'refresh-suggestions': chat.handleChatAction('refresh-suggestions'); break;
+    case 'close-suggestions': chat.handleChatAction('close-suggestions'); break;
     case 'open-sessions': chat.handleChatAction('open-sessions'); break;
     case 'close-sessions': chat.handleChatAction('close-sessions'); break;
     case 'new-chat': chat.handleChatAction('new-chat'); break;
@@ -111,6 +117,7 @@ document.addEventListener('click', (e) => {
     case 'open-drawer': openDrawer(); break;
     case 'close-drawer': closeDrawer(); break;
     case 'import-character': characters.handleCharacterAction('import-character'); break;
+    case 'export-character': characters.handleCharacterAction('export-character', id); break;
     case 'new-character':
       characters.openCharacterModal();
       closeDrawer();
@@ -172,7 +179,7 @@ state.subscribe((_s, hint) => {
   if (hint === 'characters') {
     chat.resetVisibleLimit?.();
     if (page === 'characters') characters.renderCharacters();
-    if (page === 'chat') chat.renderChat();
+    if (page === 'chat') { chat.renderChat(); chat.syncChatMacrosIfNeeded(); }
     // 切换角色后，规则书 / 世界书页要跟着切到该角色的那一套
     if (page === 'rules') rules.renderRules();
     if (page === 'world') world.renderWorld();
@@ -185,6 +192,8 @@ state.subscribe((_s, hint) => {
     rules.renderRules();
   } else if (['world', 'protagonist', 'memory'].includes(hint) && page === 'world') {
     world.renderWorld();
+  } else if (hint === 'protagonist' && page === 'chat') {
+    chat.syncChatMacrosIfNeeded();
   } else if (hint === 'settings' && page === 'chat') {
     chat.refreshChatBackground();
   } else if (hint === 'usage' && page === 'settings') {

@@ -3,7 +3,7 @@ import { ICONS } from '../icons.js';
 import * as state from '../state.js';
 import { navigate } from '../router.js';
 import { processAvatarFile, isUsableAvatar, dataUrlBytes } from '../avatar.js';
-import { parseCharacterCardFile } from '../chara-io.js';
+import { parseCharacterCardFile, exportCharacterCardPng } from '../chara-io.js';
 
 const $ = (sel) => document.querySelector(sel);
 
@@ -29,6 +29,7 @@ function fmtDate(ts) {
 let selectedColor = state.COLORS[0];
 let confirmFn = null; // 由 app.js 注入的通用确认弹层
 let charAvatarDraft = '';
+let draftAlternates = [];
 
 function renderSwatches() {
   const box = $('#color-swatches');
@@ -76,6 +77,7 @@ export function renderCharacters() {
           <div class="card-meta">${isActive ? '<span class="active-tag">当前</span> ' : ''}${count} 条消息 · ${fmtDate(c.updatedAt)}</div>
           <div class="card-actions">
             <button class="icon-btn" data-action="chat-with" data-id="${c.id}" aria-label="与 ${escapeHTML(c.name)} 对话" title="对话"><span class="icon">${ICONS.chat}</span></button>
+            <button class="icon-btn" data-action="export-character" data-id="${c.id}" aria-label="导出 ${escapeHTML(c.name)} 为角色卡" title="导出 PNG 角色卡"><span class="icon">${ICONS.download}</span></button>
             <button class="icon-btn" data-action="edit-character" data-id="${c.id}" aria-label="编辑 ${escapeHTML(c.name)}" title="编辑"><span class="icon">${ICONS.edit}</span></button>
             <button class="icon-btn" data-action="delete-character" data-id="${c.id}" aria-label="删除 ${escapeHTML(c.name)}" title="删除"><span class="icon">${ICONS.trash}</span></button>
           </div>
@@ -104,6 +106,45 @@ function renderCharAvatarPreview() {
   }
 }
 
+/** 渲染可折叠备用开场白列表；openIndex >= 0 时自动展开并聚焦该项 */
+function renderAltGreetings(openIndex = -1) {
+  const listEl = $('#alt-greetings-list');
+  const countEl = $('#alt-greetings-count');
+  if (!listEl || !countEl) return;
+
+  countEl.textContent = String(draftAlternates.length);
+  listEl.innerHTML = '';
+
+  draftAlternates.forEach((text, i) => {
+    const details = document.createElement('details');
+    details.className = 'alt-item';
+    details.dataset.index = String(i);
+    if (i === openIndex) details.open = true;
+
+    const previewText = String(text || '').replace(/\s+/g, ' ').trim() || '（空开场白，点击编辑）';
+    details.innerHTML = `
+      <summary class="alt-item-head">
+        <span class="alt-index">#${i + 2}</span>
+        <span class="alt-preview"></span>
+        <span class="alt-actions">
+          <button type="button" data-alt-action="promote" title="设为主开场白">设为默认</button>
+          <button type="button" class="btn-icon-danger" data-alt-action="delete" aria-label="删除" title="删除">×</button>
+        </span>
+      </summary>
+      <div class="alt-item-body">
+        <textarea class="alt-textarea" rows="3" placeholder="输入备用开场白，支持 {{char}} 与 {{user}} 宏…"></textarea>
+      </div>
+    `;
+    details.querySelector('.alt-preview').textContent = previewText;
+    details.querySelector('.alt-textarea').value = text;
+    listEl.appendChild(details);
+  });
+
+  if (openIndex >= 0) {
+    listEl.children[openIndex]?.querySelector('.alt-textarea')?.focus();
+  }
+}
+
 export function openCharacterModal(id = null) {
   const form = $('#character-form');
   form.reset();
@@ -116,8 +157,10 @@ export function openCharacterModal(id = null) {
   $('#char-greeting').value = char?.greeting || '';
   selectedColor = char?.color || state.COLORS[0];
   charAvatarDraft = isUsableAvatar(char?.avatar) ? char.avatar : '';
+  draftAlternates = Array.isArray(char?.alternateGreetings) ? [...char.alternateGreetings] : [];
   renderSwatches();
   renderCharAvatarPreview();
+  renderAltGreetings();
   $('#character-modal').hidden = false;
   setTimeout(() => $('#char-name').focus(), 50);
 }
@@ -144,12 +187,80 @@ async function handleImportCharacterCard(file) {
   }
 }
 
+async function handleExportCharacterCard(id) {
+  const char = state.getState().characters.find(c => c.id === id);
+  if (!char) return;
+  try {
+    const scope = state.scopeOf(char.id);
+    const customWorldBooks = (scope?.worldBooks || []).filter(w => !w.builtin);
+    await exportCharacterCardPng(char, customWorldBooks);
+    toast(`已导出角色卡「${char.name}.png」`);
+  } catch (err) {
+    toast(`导出失败：${err?.message || '无法生成角色卡 PNG'}`, true);
+  }
+}
+
 export function initCharacters(confirm) {
   confirmFn = confirm;
   $('#chara-card-file')?.addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (file) await handleImportCharacterCard(file);
+  });
+
+  // 支持直接将 .png / .json 角色卡拖拽到角色网格区域
+  const grid = $('#character-grid');
+  grid?.addEventListener('dragover', (e) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    grid.classList.add('is-dragover');
+  });
+  grid?.addEventListener('dragleave', (e) => {
+    if (!grid.contains(e.relatedTarget)) grid.classList.remove('is-dragover');
+  });
+  grid?.addEventListener('drop', async (e) => {
+    const file = e.dataTransfer?.files?.[0];
+    grid.classList.remove('is-dragover');
+    if (!file) return;
+    e.preventDefault();
+    await handleImportCharacterCard(file);
+  });
+
+  $('#btn-add-alt-greeting')?.addEventListener('click', () => {
+    draftAlternates.push('');
+    renderAltGreetings(draftAlternates.length - 1);
+  });
+
+  const altListEl = $('#alt-greetings-list');
+  altListEl?.addEventListener('input', (e) => {
+    if (!e.target.classList.contains('alt-textarea')) return;
+    const item = e.target.closest('.alt-item');
+    const idx = Number(item?.dataset.index);
+    if (!Number.isInteger(idx)) return;
+    draftAlternates[idx] = e.target.value;
+    const preview = item.querySelector('.alt-preview');
+    if (preview) preview.textContent = e.target.value.replace(/\s+/g, ' ').trim() || '（空开场白，点击编辑）';
+  });
+
+  altListEl?.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-alt-action]');
+    if (!btn) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const idx = Number(btn.closest('.alt-item')?.dataset.index);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= draftAlternates.length) return;
+    const altAction = btn.dataset.altAction;
+    if (altAction === 'delete') {
+      draftAlternates.splice(idx, 1);
+      renderAltGreetings();
+    } else if (altAction === 'promote') {
+      const mainEl = $('#char-greeting');
+      const oldMain = mainEl?.value || '';
+      if (mainEl) mainEl.value = draftAlternates[idx];
+      if (oldMain.trim()) draftAlternates[idx] = oldMain;
+      else draftAlternates.splice(idx, 1);
+      renderAltGreetings();
+    }
   });
   $('#color-swatches').addEventListener('click', (e) => {
     const btn = e.target.closest('[data-color]');
@@ -192,11 +303,16 @@ export function initCharacters(confirm) {
   $('#character-form').addEventListener('submit', (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
+    const mainGreeting = String(fd.get('greeting') || '').trim();
+    const cleanedAlternates = draftAlternates
+      .map(s => String(s || '').trim())
+      .filter((s, i, arr) => s.length > 0 && s !== mainGreeting && arr.indexOf(s) === i);
     const data = {
       name: fd.get('name'),
       description: fd.get('description'),
       systemPrompt: fd.get('systemPrompt'),
-      greeting: fd.get('greeting'),
+      greeting: mainGreeting,
+      alternateGreetings: cleanedAlternates,
       color: selectedColor,
       avatar: charAvatarDraft,
     };
@@ -209,6 +325,7 @@ export function initCharacters(confirm) {
 
 export function handleCharacterAction(action, id) {
   if (action === 'import-character') $('#chara-card-file')?.click();
+  else if (action === 'export-character') handleExportCharacterCard(id);
   else if (action === 'new-character') openCharacterModal();
   else if (action === 'edit-character') openCharacterModal(id);
   else if (action === 'chat-with') { state.selectCharacter(id); navigate('chat'); }

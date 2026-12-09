@@ -444,15 +444,30 @@ export function normalizeCharacterScope(raw) {
   };
 }
 
+function normalizeAlternateGreetings(raw, mainGreeting = '') {
+  const main = String(mainGreeting || '').trim();
+  const seen = new Set();
+  const out = [];
+  for (const item of Array.isArray(raw) ? raw : []) {
+    const clean = String(item || '').trim();
+    if (!clean || clean === main || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
 /** 角色对象补全：补齐字段并规范化可能存在的专属设定 */
 function normalizeCharacter(raw) {
   if (!raw || typeof raw !== 'object' || !raw.id) return null;
+  const greeting = String(raw.greeting || '');
   const char = {
     id: String(raw.id),
     name: String(raw.name || '未命名角色'),
     description: String(raw.description || ''),
     systemPrompt: String(raw.systemPrompt || ''),
-    greeting: String(raw.greeting || ''),
+    greeting,
+    alternateGreetings: normalizeAlternateGreetings(raw.alternateGreetings, greeting),
     color: String(raw.color || '#E0B872'),
     // 角色图片：与主角头像一样，本地压缩后只用于界面展示，不进 API
     avatar: String(raw.avatar || ''),
@@ -546,6 +561,7 @@ export function normalizeMessage(raw) {
     content,
     status: typeof raw.status === 'string' ? raw.status : 'done',
     createdAt: Number(raw.createdAt) || Date.now(),
+    ...(raw.isGreeting ? { isGreeting: true } : {}),
     ...(variants.length ? { variants, variantIndex } : {}),
   };
 }

@@ -1,6 +1,7 @@
 // state.js — 全局状态、订阅与业务操作（热配置存 localStorage，冷数据异步落 IndexedDB）
 import * as storage from './storage.js';
 import * as idb from './idb.js';
+import { applyMacros, selectWorldEntriesWithContext } from './macros.js';
 export { PRESET_BLOCK_DEFS, RULE_POSITIONS, RECOMMENDED_RULE_IDS, positionMeta, positionLabel, isMarkerBlock, APPEARANCE_TAG_GROUPS, MAX_CUSTOM_TAGS } from './storage.js';
 
 let state = storage.load();
@@ -263,14 +264,55 @@ export function resetScope(characterId = editScopeTarget()) {
   return char;
 }
 
+function cleanAlternates(list, mainGreeting = '') {
+  const main = String(mainGreeting || '').trim();
+  const seen = new Set();
+  const out = [];
+  for (const g of Array.isArray(list) ? list : []) {
+    const clean = String(g || '').trim();
+    if (!clean || clean === main || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+/** 构造角色开场白消息（多开场白自动挂载 variants 供 ‹ 1 / N › 切换，不在此处写死宏） */
+export function buildGreetingMessage(character, createdAt = Date.now()) {
+  if (!character) return null;
+  const allGreetings = [
+    character.greeting,
+    ...(Array.isArray(character.alternateGreetings) ? character.alternateGreetings : []),
+  ]
+    .map(s => String(s || '').trim())
+    .filter((s, i, arr) => s.length > 0 && arr.indexOf(s) === i);
+
+  if (!allGreetings.length) return null;
+  const msg = {
+    id: uid('msg'),
+    role: 'assistant',
+    content: allGreetings[0],
+    status: 'done',
+    isGreeting: true,
+    createdAt,
+  };
+  if (allGreetings.length > 1) {
+    msg.variants = allGreetings;
+    msg.variantIndex = 0;
+  }
+  return msg;
+}
+
 export function addCharacter(data) {
   const now = Date.now();
+  const greeting = (data.greeting || '').trim();
   const char = {
     id: uid('chr'),
     name: (data.name || '').trim() || '未命名角色',
     description: (data.description || '').trim(),
     systemPrompt: (data.systemPrompt || '').trim() || '你是一个角色扮演助手，请以角色身份回应。',
-    greeting: (data.greeting || '').trim(),
+    greeting,
+    alternateGreetings: cleanAlternates(data.alternateGreetings, greeting),
     color: data.color || COLORS[state.characters.length % COLORS.length],
     avatar: String(data.avatar || ''),
     createdAt: now,
@@ -312,10 +354,9 @@ export function addCharacter(data) {
   if (isDataAvatar(char.scoped?.protagonist?.avatar)) {
     idbOps.push({ store: 'avatars', type: 'put', value: { id: `proto:${char.id}`, dataUrl: char.scoped.protagonist.avatar, updatedAt: now } });
   }
-  if (char.greeting) {
-    state.conversations[char.id].push({
-      id: uid('msg'), role: 'assistant', content: expandMacros(char.greeting, char), status: 'done', createdAt: now,
-    });
+  const greetingMsg = buildGreetingMessage(char, now);
+  if (greetingMsg) {
+    state.conversations[char.id].push(greetingMsg);
     idbOps.push({ store: 'conversations', type: 'put', value: { characterId: char.id, messages: state.conversations[char.id], updatedAt: now } });
   }
   commit('characters', { idbOps });
@@ -326,11 +367,18 @@ export function updateCharacter(id, data) {
   const char = state.characters.find(c => c.id === id);
   if (!char) return null;
   const now = Date.now();
+  const prevGreeting = char.greeting;
+  const nextGreeting = 'greeting' in data ? (data.greeting || '').trim() : char.greeting;
+  const nextAlternates = 'alternateGreetings' in data
+    ? cleanAlternates(data.alternateGreetings, nextGreeting)
+    : cleanAlternates(char.alternateGreetings, nextGreeting);
+
   Object.assign(char, {
     name: (data.name || '').trim() || char.name,
     description: (data.description || '').trim(),
     systemPrompt: (data.systemPrompt || '').trim() || char.systemPrompt,
-    greeting: (data.greeting || '').trim(),
+    greeting: nextGreeting,
+    alternateGreetings: nextAlternates,
     color: data.color || char.color,
     // 只有显式传入 avatar 才覆盖，避免老表单把图片清掉
     ...('avatar' in data ? { avatar: String(data.avatar || '') } : {}),
@@ -340,6 +388,15 @@ export function updateCharacter(id, data) {
   if ('avatar' in data) {
     if (isDataAvatar(char.avatar)) idbOps.push({ store: 'avatars', type: 'put', value: { id: `char:${id}`, dataUrl: char.avatar, updatedAt: now } });
     else idbOps.push({ store: 'avatars', type: 'del', key: `char:${id}` });
+  }
+  // 仅当会话只有单条开场白时同步刷新其 variants，避免破坏已展开的多轮对话
+  const msgs = state.conversations[id] || [];
+  if (('greeting' in data || 'alternateGreetings' in data)
+    && msgs.length === 1 && msgs[0].role === 'assistant'
+    && (msgs[0].isGreeting || msgs[0].content === prevGreeting)) {
+    const refreshed = buildGreetingMessage(char, msgs[0].createdAt || now);
+    state.conversations[id] = refreshed ? [refreshed] : [];
+    idbOps.push({ store: 'conversations', type: 'put', value: { characterId: id, messages: state.conversations[id], updatedAt: now } });
   }
   commit('characters', { idbOps });
   return char;
@@ -370,11 +427,12 @@ export function selectCharacter(id) {
   const msgs = state.conversations[id] || [];
   const char = state.characters.find(c => c.id === id);
   const idbOps = [];
-  if (msgs.length === 0 && char.greeting) {
-    state.conversations[id] = [{
-      id: uid('msg'), role: 'assistant', content: expandMacros(char.greeting, char), status: 'done', createdAt: Date.now(),
-    }];
-    idbOps.push({ store: 'conversations', type: 'put', value: { characterId: id, messages: state.conversations[id], updatedAt: Date.now() } });
+  if (msgs.length === 0) {
+    const greetingMsg = buildGreetingMessage(char);
+    if (greetingMsg) {
+      state.conversations[id] = [greetingMsg];
+      idbOps.push({ store: 'conversations', type: 'put', value: { characterId: id, messages: state.conversations[id], updatedAt: greetingMsg.createdAt } });
+    }
   }
   commit('characters', { idbOps });
 }
@@ -466,9 +524,8 @@ export function startNewChat(characterId = state.activeCharacterId) {
   const current = state.conversations[characterId] || [];
   pushArchive(characterId, current);
   const now = Date.now();
-  state.conversations[characterId] = char.greeting
-    ? [{ id: uid('msg'), role: 'assistant', content: expandMacros(char.greeting, char), status: 'done', createdAt: now }]
-    : [];
+  const greetingMsg = buildGreetingMessage(char, now);
+  state.conversations[characterId] = greetingMsg ? [greetingMsg] : [];
   const done = commit('messages', { characterId, withSessions: true });
   return Object.assign(done, { archived: current.length });
 }
@@ -788,14 +845,22 @@ export function selectPreset(id) {
   commit('presets');
 }
 
-/** 展开预设宏：{{char}} → 当前角色名，{{user}} → 主角名（未设定则为「你」） */
+/** 统一获取当前角色的 {{char}} / {{user}} 名称上下文 */
+export function getMacroContext(characterId = state.activeCharacterId, charOverride = null) {
+  const char = charOverride || findCharacter(characterId);
+  const scope = scopeOf(char?.id || characterId);
+  const p = scope?.protagonist;
+  const customUser = (p?.enabled && p?.name?.trim()) ? p.name.trim() : '';
+  return {
+    char: char?.name?.trim() || '角色',
+    user: customUser || '你',
+    hasCustomUser: Boolean(customUser),
+  };
+}
+
+/** 展开预设宏：{{char}} → 当前角色名，{{user}} → 主角名（未启用或未设定则为「你」） */
 export function expandMacros(text = '', character = null) {
-  const charName = character?.name?.trim() || '角色';
-  // 主角名取自「该角色」的设定，不同角色可以有不同的玩家身份
-  const userName = scopeOf(character?.id || state.activeCharacterId).protagonist?.name?.trim() || '你';
-  return String(text || '')
-    .replace(/\{\{\s*char\s*\}\}/gi, charName)
-    .replace(/\{\{\s*user\s*\}\}/gi, userName);
+  return applyMacros(String(text || ''), getMacroContext(character?.id || state.activeCharacterId, character));
 }
 
 /** 兼容旧调用：返回当前预设的 Main Prompt 文本（已展开宏） */
@@ -1033,7 +1098,8 @@ export function buildPresetPlanFor(preset, character = null, history = [], userI
   return {
     presetId: preset.id || null,
     presetName: preset.name || '',
-    userName: scopeOf(charId).protagonist?.name?.trim() || '你',
+    userName: getMacroContext(charId, character).user,
+    worldDepths: world.depthById ? Object.fromEntries(world.depthById) : {},
     systemParts: seq,
     examples: examplesBlock ? parseExamples(expandMacros(examplesBlock.content, character), character) : [],
     useHistory: !!historyBlock,
@@ -1144,19 +1210,19 @@ export function activeWorldParts(history = [], userInput = '', entryLimit = 0, c
     memoryLines.push(`【长期记忆】\n${scope.memory.content.trim()}`);
   }
 
-  // 3. 世界书条目：常驻优先，其余按最近对话 + 本次输入的关键词触发
-  const scan = [...history.slice(-10).map(m => m?.content || ''), userInput].join('\n').toLowerCase();
-  const enabled = (scope.worldBooks || []).filter(entry => entry.enabled && entry.content?.trim());
-  const constants = enabled.filter(e => e.constant);
-  const triggered = enabled.filter(e => !e.constant && splitKeys(e.keys).some(k => scan.includes(k)));
-  const limit = Math.max(0, Number(entryLimit) || 0);
-  let remain = limit > 0 ? limit : Infinity;
-  const constInjected = constants.slice(0, remain);
-  remain -= constInjected.length;
-  const triggeredInjected = triggered.slice(0, remain);
-  const char = findCharacter(characterId);
-  for (const e of constInjected) constantLines.push(`【${e.name}】\n${expandMacros(e.content.trim(), char)}`);
-  for (const e of triggeredInjected) triggeredLines.push(`【${e.name}】\n${expandMacros(e.content.trim(), char)}`);
+  // 3. 世界书条目：常驻优先 + 支持 {{char}}/{{user}} 关键词 + 轻量 2 层递归扫描
+  const ctx = getMacroContext(characterId);
+  const { selected, depthById } = selectWorldEntriesWithContext(
+    scope.worldBooks || [],
+    [...history.slice(-10), { content: userInput }],
+    ctx,
+    entryLimit,
+    2,
+  );
+  const constInjected = selected.filter(e => e.constant);
+  const triggeredInjected = selected.filter(e => !e.constant);
+  for (const e of constInjected) constantLines.push(`【${e.name}】\n${applyMacros(e.content.trim(), ctx)}`);
+  for (const e of triggeredInjected) triggeredLines.push(`【${e.name}】\n${applyMacros(e.content.trim(), ctx)}`);
 
   const persona = personaLines.length ? `【玩家（主角）设定】\n${personaLines.join('\n')}` : '';
   const memory = memoryLines.join('\n\n');
@@ -1169,6 +1235,7 @@ export function activeWorldParts(history = [], userInput = '', entryLimit = 0, c
     constants: constant,
     triggered: triggeredText,
     matched: [...constInjected, ...triggeredInjected],
+    depthById,
   };
 }
 

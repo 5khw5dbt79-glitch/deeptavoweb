@@ -1,4 +1,7 @@
 // api.js — OpenAI 兼容（DeepSeek 默认）流式/非流式请求
+import { applyMacros, selectWorldEntriesWithContext } from './macros.js';
+import { getMacroContext, getState, recordUsage } from './state.js';
+
 export class APIError extends Error {
   constructor(message, kind = 'unknown') {
     super(message);
@@ -195,13 +198,17 @@ function rulesObject(rules) {
   };
 }
 
-/** 展开 {{char}} / {{user}} 宏（供未启用预设与角色开场白兜底） */
+/** 展开 {{char}} / {{user}} 宏（透传给 shared macros.js） */
 export function replaceMacros(text = '', character = null, userName = '') {
-  const charName = character?.name?.trim() || '角色';
-  const player = String(userName || '').trim() || '你';
-  return String(text || '')
-    .replace(/\{\{\s*char\s*\}\}/gi, charName)
-    .replace(/\{\{\s*user\s*\}\}/gi, player);
+  return applyMacros(String(text || ''), {
+    char: character?.name?.trim() || '角色',
+    user: String(userName || '').trim() || '你',
+  });
+}
+
+/** 筛选本次需要注入的世界书条目（常驻优先 + 支持宏关键词 + 2 层递归扫描） */
+export function selectWorldEntries(worldBooks, recentMessages, characterId = getState().activeCharacterId, limit = 0, maxDepth = 2) {
+  return selectWorldEntriesWithContext(worldBooks, recentMessages, getMacroContext(characterId), limit, maxDepth).selected;
 }
 
 /**
@@ -298,7 +305,9 @@ export function sanitizeForApi(text = '') {
  * 保证「预览到的」和「真正发出去的」一致。
  */
 export function assembleMessages(character, history, userInput, contextLimit, rules, settings, worldText, presetText = '', plan = null, userName = '') {
-  const resolvedUser = plan?.userName || userName || '你';
+  const baseCtx = getMacroContext(character?.id, character);
+  const resolvedUser = plan?.userName || userName || baseCtx.user;
+  const macroCtx = { ...baseCtx, user: resolvedUser };
   const limit = historyLimit(settings);
   let recent = history.filter(m => m.status !== 'error' && m.content).slice(-limit);
   // 历史字符上限：超限时从最早的开始丢弃，至少保留最近一条
@@ -310,9 +319,11 @@ export function assembleMessages(character, history, userInput, contextLimit, ru
   const historyMessages = recent
     .map(m => ({
       role: m.role === 'assistant' ? 'assistant' : 'user',
-      content: replaceMacros(sanitizeForApi(m.content), character, resolvedUser),
+      content: sanitizeForApi(m.content),
     }))
     .filter(m => m.content);
+
+  const finalize = (msgs) => msgs.map(m => ({ ...m, content: applyMacros(m.content, macroCtx) }));
 
   // 未启用预设：走原有拼接（系统顶部规则 → 前缀 → 主提示词 → 角色 → 世界书+角色后规则 → 后缀）
   if (!plan) {
@@ -320,7 +331,7 @@ export function assembleMessages(character, history, userInput, contextLimit, ru
     const messages = [{ role: 'system', content: buildSystem(character, r, settings, worldText, presetText, resolvedUser) }];
     messages.push(...insertDepthRules(historyMessages, r.depth));
     messages.push({ role: 'user', content: sanitizeForApi(userInput) });
-    return messages;
+    return finalize(messages);
   }
 
   // 启用预设：严格按预设中的块顺序构建（预算块逐个裁剪，不合并、不搬位置）
@@ -332,7 +343,7 @@ export function assembleMessages(character, history, userInput, contextLimit, ru
   if (plan.dynamicSuffix?.trim()) messages.push({ role: 'system', content: plan.dynamicSuffix.trim() });
   if (plan.postHistory?.trim()) messages.push({ role: 'system', content: plan.postHistory.trim() });
   messages.push({ role: 'user', content: sanitizeForApi(userInput) });
-  return messages;
+  return finalize(messages);
 }
 
 function clamp(n, min, max, fallback) {
@@ -525,4 +536,97 @@ export async function summarizeHistory({ settings, memory = '', messages = [], s
   const text = data?.choices?.[0]?.message?.content;
   if (typeof text !== 'string' || !text.trim()) throw new APIError('归档未返回内容', 'empty');
   return { text: text.trim(), usage: normalizeUsage(data?.usage) };
+}
+
+/**
+ * 帮我想想 / 帮我润色：轻量双模式回复建议（不带全量世界书，只取最近 6 条对话）。
+ * - draft 为空：生成 3 条不同走向的灵感回复；
+ * - draft 非空：保留原意并润色/扩写为 3 个版本。
+ * @param {string} characterId
+ * @param {{ draft?: string, signal?: AbortSignal | null }} options
+ * @returns {Promise<string[]>}
+ */
+export async function generateReplySuggestions(characterId = getState().activeCharacterId, { draft = '', signal = null } = {}) {
+  const s = getState();
+  const settings = s.settings || {};
+  if (!settings.apiKey?.trim()) {
+    throw new APIError('请先在设置页配置 API Key', 'no_key');
+  }
+
+  const ctx = getMacroContext(characterId);
+  const cleanDraft = String(draft || '').trim();
+  const isPolishMode = cleanDraft.length > 0;
+
+  const recent = (s.conversations[characterId] || [])
+    .filter(m => m.status !== 'error' && m.content)
+    .slice(-6)
+    .map((m) => {
+      const speaker = m.role === 'user' ? ctx.user : ctx.char;
+      return `${speaker}：${applyMacros(sanitizeForApi(m.content), ctx)}`;
+    })
+    .join('\n');
+
+  const taskInstruction = isPolishMode
+    ? [
+        `玩家「${ctx.user}」已写好一段草稿，请严格保留原意，将其改写为 3 个不同版本：`,
+        '1. 克制润色（更贴合当前语境，精炼自然）',
+        '2. 画面扩写（补充神态、微动作或环境细节）',
+        '3. 增强张力（更有情绪起伏或推拉感）',
+        `【玩家草稿】\n${cleanDraft}`,
+      ].join('\n')
+    : [
+        `请根据下方最近对话，为「${ctx.user}」构思 3 条风格各异的下一句回复：`,
+        '1. 顺势推进 2. 试探/拉扯 3. 用动作或细节回应',
+      ].join('\n');
+
+  const prompt = [
+    `你正在协助玩家「${ctx.user}」与角色「${ctx.char}」进行文字角色扮演。`,
+    taskInstruction,
+    '要求：每条 20–70 字，动作可用 *…* 包裹，台词可用「」包裹；直接输出 3 行，每行一条，不要序号、标签和多余解释。',
+    `\n【最近对话】\n${recent || '（对话刚开始）'}`,
+  ].join('\n');
+
+  let response;
+  try {
+    response = await fetch(endpoint(settings), {
+      method: 'POST',
+      signal,
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${settings.apiKey.trim()}`,
+      },
+      body: JSON.stringify({
+        model: (settings.model || 'deepseek-chat').trim(),
+        stream: false,
+        temperature: isPolishMode ? 0.75 : 0.9,
+        max_tokens: isPolishMode ? 420 : 320,
+        messages: [{ role: 'user', content: prompt }],
+      }),
+    });
+  } catch (err) {
+    if (err.name === 'AbortError') throw err;
+    throw new APIError('请求失败，请检查网络与 API 地址', 'network');
+  }
+
+  if (!response.ok) {
+    let detail = '';
+    try { detail = (await response.json())?.error?.message || ''; } catch (_) {}
+    if (response.status === 401) throw new APIError('API Key 无效或已过期', 'auth');
+    if (response.status === 402 || response.status === 429) throw new APIError(detail || '余额不足或请求过于频繁', 'quota');
+    throw new APIError(detail || `请求失败（HTTP ${response.status}）`, 'http');
+  }
+
+  let data;
+  try { data = await response.json(); } catch (_) { throw new APIError('响应解析失败', 'stream'); }
+  const usage = normalizeUsage(data?.usage);
+  if (usage) {
+    recordUsage(usage, { characterId, characterName: ctx.char, model: settings.model });
+  }
+
+  const rawText = data?.choices?.[0]?.message?.content || '';
+  return String(rawText)
+    .split('\n')
+    .map(line => line.replace(/^\s*(?:[\d一二三]+[、.\s)\]]+|[-*•]\s+)/, '').trim())
+    .filter(Boolean)
+    .slice(0, 3);
 }

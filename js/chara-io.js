@@ -144,12 +144,22 @@ export function normalizeCharaCard(raw) {
     .trim()
     .slice(0, 60);
 
+  const firstMes = String(d.first_mes || '').trim();
+  const alternateGreetings = Array.isArray(d.alternate_greetings)
+    ? d.alternate_greetings
+      .map(g => String(g || '').trim())
+      .filter((g, i, arr) => g.length > 0 && g !== firstMes && arr.indexOf(g) === i)
+    : [];
+  const savedColor = d.extensions?.yetan?.color;
+
   return {
     character: {
       name: name.slice(0, 40),
       description: shortDesc,
       systemPrompt: promptParts.join('\n\n'),
-      greeting: String(d.first_mes || '').trim(),
+      greeting: firstMes,
+      alternateGreetings,
+      ...(typeof savedColor === 'string' && /^#[0-9a-f]{3,8}$/i.test(savedColor) ? { color: savedColor } : {}),
     },
     worldBooks: normalizeCardWorldBooks(d.character_book),
   };
@@ -188,4 +198,176 @@ export async function parseCharacterCardFile(file) {
     ...normalizeCharaCard(raw),
     isPng,
   };
+}
+
+// ---- SillyTavern V2 PNG 角色卡导出 ----
+
+/** UTF-8 字符串安全转 Base64（分块处理，避免大世界书触发调用栈溢出） */
+function encodeBase64Utf8(str) {
+  const bytes = new TextEncoder().encode(str);
+  let bin = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(bin);
+}
+
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(bytes) {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function buildPngTextChunk(keyword, text) {
+  const enc = new TextEncoder();
+  const keyBytes = enc.encode(keyword);
+  const textBytes = enc.encode(text);
+  const dataLen = keyBytes.length + 1 + textBytes.length;
+
+  const chunk = new Uint8Array(12 + dataLen);
+  const view = new DataView(chunk.buffer);
+  view.setUint32(0, dataLen, false);
+  chunk.set([116, 69, 88, 116], 4); // "tEXt"
+  chunk.set(keyBytes, 8);
+  chunk[8 + keyBytes.length] = 0;
+  chunk.set(textBytes, 8 + keyBytes.length + 1);
+  view.setUint32(8 + dataLen, crc32(chunk.subarray(4, 8 + dataLen)), false);
+  return chunk;
+}
+
+function injectCharaIntoPng(pngBuffer, base64Json) {
+  const src = new Uint8Array(pngBuffer);
+  const view = new DataView(pngBuffer);
+  const latin1 = new TextDecoder('latin1');
+  let offset = 8;
+  let iendOffset = -1;
+
+  while (offset + 12 <= src.length) {
+    const length = view.getUint32(offset, false);
+    const type = latin1.decode(src.subarray(offset + 4, offset + 8));
+    if (type === 'IEND') { iendOffset = offset; break; }
+    offset += 12 + length;
+  }
+  if (iendOffset === -1) throw new Error('底图 PNG 结构异常，未找到 IEND 块');
+
+  const textChunk = buildPngTextChunk('chara', base64Json);
+  const out = new Uint8Array(src.length + textChunk.length);
+  out.set(src.subarray(0, iendOffset), 0);
+  out.set(textChunk, iendOffset);
+  out.set(src.subarray(iendOffset), iendOffset + textChunk.length);
+  return out;
+}
+
+async function renderBasePngBuffer(character) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 400;
+  canvas.height = 400;
+  const ctx = canvas.getContext('2d');
+
+  if (character.avatar && /^data:image\//i.test(character.avatar)) {
+    await new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => { ctx.drawImage(img, 0, 0, canvas.width, canvas.height); resolve(); };
+      img.onerror = () => reject(new Error('角色头像加载失败'));
+      img.src = character.avatar;
+    });
+  } else {
+    ctx.fillStyle = character.color || '#2A303C';
+    ctx.fillRect(0, 0, 400, 400);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+    ctx.font = 'bold 160px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText((character.name || '?').slice(0, 1), 200, 210);
+  }
+
+  const blob = await new Promise((resolve, reject) => canvas.toBlob(b => (b ? resolve(b) : reject(new Error('生成 PNG 失败'))), 'image/png'));
+  return blob.arrayBuffer();
+}
+
+/** 构造 SillyTavern V2 规范角色卡 JSON（同时附带 extensions.yetan.color 无损回导） */
+export function buildV2CardJson(character, worldBooks = []) {
+  const entries = (Array.isArray(worldBooks) ? worldBooks : [])
+    .filter(w => w && w.content?.trim())
+    .map((w, idx) => ({
+      id: idx,
+      keys: String(w.keys || '').split(/[,，|、\n]+/).map(k => k.trim()).filter(Boolean),
+      secondary_keys: [],
+      comment: w.name || `条目 ${idx + 1}`,
+      name: w.name || `条目 ${idx + 1}`,
+      content: w.content,
+      constant: Boolean(w.constant),
+      selective: false,
+      insertion_order: 100 + idx,
+      enabled: w.enabled !== false,
+      position: 'before_char',
+      extensions: {},
+    }));
+
+  const data = {
+    name: character.name || '未命名角色',
+    description: character.systemPrompt || '',
+    personality: '',
+    scenario: '',
+    first_mes: character.greeting || '',
+    mes_example: '',
+    creator_notes: character.description || '',
+    system_prompt: '',
+    post_history_instructions: '',
+    alternate_greetings: Array.isArray(character.alternateGreetings)
+      ? character.alternateGreetings.filter(Boolean)
+      : [],
+    tags: [],
+    creator: 'tavo-web',
+    character_version: '1.0',
+    extensions: {
+      yetan: { color: character.color || '#E0B872' },
+    },
+  };
+
+  if (entries.length > 0) {
+    data.character_book = { name: `${data.name} - 世界书`, entries };
+  }
+
+  return {
+    name: data.name,
+    description: data.description,
+    personality: data.personality,
+    scenario: data.scenario,
+    first_mes: data.first_mes,
+    mes_example: '',
+    spec: 'chara_card_v2',
+    spec_version: '2.0',
+    data,
+  };
+}
+
+/** 导出角色、多开场白与独立世界书为 SillyTavern V2 PNG 角色卡并触发下载 */
+export async function exportCharacterCardPng(character, worldBooks = []) {
+  const cardObj = buildV2CardJson(character, worldBooks);
+  const base64Json = encodeBase64Utf8(JSON.stringify(cardObj));
+  const basePngBuffer = await renderBasePngBuffer(character);
+  const finalPngBytes = injectCharaIntoPng(basePngBuffer, base64Json);
+
+  const blob = new Blob([finalPngBytes], { type: 'image/png' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  const safeName = (character.name || 'character').replace(/[\\/:*?"<>|]/g, '_');
+  a.href = url;
+  a.download = `${safeName}.png`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

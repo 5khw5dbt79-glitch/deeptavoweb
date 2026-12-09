@@ -294,7 +294,8 @@ js/
   state.js          状态与业务操作
   storage.js        热配置持久化、内置预设与规则包、配置导入导出
   preset-io.js      SillyTavern 预设互转
-  chara-io.js       SillyTavern PNG（V2/V3 `chara`/`ccv3`）与 JSON 角色卡解析（含世界书映射）
+  chara-io.js       SillyTavern PNG（V2/V3 `chara`/`ccv3`）与 JSON 角色卡互导（含多开场白与世界书映射）
+  macros.js         共享 `{{char}}` / `{{user}}` 宏展开与轻量 2 层递归世界书匹配
   api.js            OpenAI 兼容请求（流式/非流式）、消息组装、清洗与剧情归档
   avatar.js         本地图片：canvas 居中裁剪 → WebP 压缩（≤25KB），主角与角色共用
   icons.js          内联 SVG 图标

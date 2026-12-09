@@ -57,6 +57,7 @@
   description: "夜班图书管理员",
   systemPrompt: "你是岚……",
   greeting: "这么晚了，还在找书吗？",
+  alternateGreetings: [ "……" ],     // 可选：V2/V3 备用开场白，生成首条消息时挂入 variants
   color: "#E0B872",
   avatar: "data:image/webp;base64,...", // 本地压缩 ≤25KB，不入 API
   sessions: [                          // 对话记录归档，最多 10 段（最新在前）
@@ -97,10 +98,11 @@
 {
   id: "msg_xxx",
   role: "user" | "assistant",
-  content: "……",              // 始终等于当前选中版本
+  content: "……",              // 始终等于当前选中版本（保留 {{char}}/{{user}} 原文，渲染与上送时同步展开）
   status: "done" | "streaming" | "stopped" | "error",
+  isGreeting?: boolean,       // 首条开场白标记（隐藏 Reroll；用户开聊后锁定多开场白切换）
   createdAt: 1700000000000,
-  variants?: [ string ],      // Reroll 多版本列表
+  variants?: [ string ],      // Reroll 多版本或 alternateGreetings 列表
   variantIndex?: number       // 当前选中版本索引
 }
 

@@ -74,11 +74,22 @@
         <button class="scroll-bottom-btn" id="scroll-bottom-btn" data-action="scroll-bottom" aria-label="回到底部"></button>
 
         <div class="composer-wrap">
+          <div id="suggest-tray" class="suggest-tray" hidden>
+            <div class="suggest-tray-head">
+              <span>灵感建议（点击填入）</span>
+              <div class="suggest-tray-actions">
+                <button type="button" data-action="refresh-suggestions">⟳ 换一批</button>
+                <button type="button" data-action="close-suggestions" aria-label="关闭">×</button>
+              </div>
+            </div>
+            <div id="suggest-list" class="suggest-list"></div>
+          </div>
           <div class="composer-tools" id="composer-tools" role="group" aria-label="快捷插入符号">
             <button class="rp-key" type="button" data-action="insert-pair" data-pair="「」" aria-label="插入台词引号，光标停在中间" title="插入「」，光标停在中间">「台词」</button>
             <button class="rp-key" type="button" data-action="insert-pair" data-pair="（）" aria-label="插入心理独白括号，光标停在中间" title="插入（），光标停在中间">（心理）</button>
             <button class="rp-key" type="button" data-action="insert-pair" data-pair="*" aria-label="插入动作描写标记，光标停在中间" title="插入 *动作*，光标停在中间">*动作*</button>
             <button class="rp-key" type="button" data-action="insert-pair" data-pair="……" aria-label="插入省略号" title="插入省略号">……</button>
+            <button class="ai-think-btn" id="btn-help-think" type="button" data-action="help-think">✨ 帮我想想</button>
           </div>
           <div class="composer" id="composer">
             <textarea id="composer-input" class="composer-input" rows="1" placeholder="说点什么…" aria-label="输入消息"></textarea>
@@ -452,7 +463,17 @@
           </div>
           <div class="form-group">
             <label class="form-label" for="char-greeting">开场白</label>
-            <textarea class="form-textarea" id="char-greeting" name="greeting" rows="3" placeholder="角色说的第一句话，可留空"></textarea>
+            <textarea class="form-textarea" id="char-greeting" name="greeting" rows="3" placeholder="角色说的第一句话，可留空，支持 {{char}} 与 {{user}} 宏"></textarea>
+          </div>
+          <div class="form-group alt-greetings-box">
+            <div class="alt-greetings-header">
+              <label class="form-label" style="margin:0">
+                备用开场白
+                <span id="alt-greetings-count" class="badge-count">0</span>
+              </label>
+              <button type="button" id="btn-add-alt-greeting" class="link-btn">+ 添加一条</button>
+            </div>
+            <div id="alt-greetings-list" class="alt-greetings-list"></div>
           </div>
           <div class="form-group">
             <label class="form-label">标识色</label>

@@ -69,6 +69,10 @@ export function openPreview({ preset = null } = {}) {
       const names = depth.map(r => `「${r.name}」`).join('、');
       warnings.push(['info', `${names} 作为独立 system 消息插在历史底部（Depth ${depth.map(r => r.depth).join('/')}），不占系统提示词。`]);
     }
+    const recLevels = Object.values(plan.worldDepths || {}).filter(d => d > 0);
+    if (recLevels.length) {
+      warnings.push(['info', `世界书触发了 ${recLevels.length} 条关联递归条目（最高 递归 L${Math.max(...recLevels)}）。`]);
+    }
     const ruleTotal = (plan.rulesInSystem || []).length + depth.length;
     if (!ruleTotal) warnings.push(['warn', '当前没有任何规则片段生效，文风与节奏完全依赖角色设定。']);
     if (!plan.postHistory && plan.blockOrder?.includes('postHistory')) {

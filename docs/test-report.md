@@ -305,17 +305,20 @@
 
 ---
 
-## 16. SillyTavern PNG（V2 / V3）与 JSON 角色卡导入验收（2026-12-10）
+## 16. 角色卡 PNG/JSON 互导、多开场白、共享宏递归世界书与灵感助手验收（2026-12-10）
 
-1. **纯原生二进制/JSON 解析（`js/chara-io.js`）**：
-   - 使用 `DataView` 遍历 PNG `tEXt` 与未压缩 `iTXt` 数据块，优先读取 V3 `ccv3` 并兼容 V2 `chara`，经 `TextDecoder('utf-8')` 安全解码避免中文乱码。
-   - 统一归一化 V1 / V2 / V3 字段：`description`、`personality`、`scenario`、`system_prompt` 合并映射到 `systemPrompt`，`creator_notes` / `personality` / `description` 摘要映射到 `description`，`first_mes` 映射到 `greeting`，并将数组或对象字典格式的 `character_book.entries` 导入为该角色独立的 `scoped.worldBooks`。
-2. **角色页导入流程与 3 项防踩坑（`characters.js` / `index.html` / `app.js` / `state.js` / `api.js`）**：
-   - 导入 PNG 时直接复用 `avatar.js` 的 `processAvatarFile` 压缩提取 WebP 头像（头像压缩失败时不阻断角色文字与世界书导入）。
-   - `#chara-card-file` 设置 `accept="image/png,application/json,.png,.json"` 兼容 iOS Safari「文件」App；纯 PNG 缺失 `chara`/`ccv3` 元数据时提示微信/社交软件转发导致元数据被抹除及恢复建议。
-   - 统一在 `state.js`（开场白入库、预设 `charDescription` / `charPersonality`、世界书注入）与 `api.js`（`replaceMacros` 处理非预设 `buildSystem` 及历史消息组装）展开 `{{char}}` / `{{user}}` 宏。
+1. **SillyTavern PNG/JSON 角色卡双向互导（`js/chara-io.js` / `characters.js`）**：
+   - 导入端遍历 PNG `tEXt` 与未压缩 `iTXt`（`ccv3` 优先于 `chara`）并支持拖拽导入、`character_book`（数组/对象字典）写入角色独立 `scoped.worldBooks`、`alternate_greetings` 提取与 `extensions.yetan.color` 还原。
+   - 导出端 `exportCharacterCardPng()` 通过 `<canvas>` 无损输出 400×400 PNG，编码 V2 JSON（含多开场白与非内置世界书）写入 `chara` tEXt 块并触发下载。
+2. **多开场白与折叠编辑器（`state.js` / `chat.js` / `characters.js`）**：
+   - `buildGreetingMessage(character)` 构造带 `isGreeting: true` 的首条消息，存在多条时自动复用 `Message.variants` 在聊天气泡显示 `‹ 1 / N ›` 并隐藏 `⟳` 重生成；用户发送首条消息后锁定/隐藏切换器；角色编辑弹层新增 `<details>` 可折叠备用开场白列表（新增/预览/设为默认/删除）。
+3. **共享宏同步、防误触关键词与 2 层递归世界书（`js/macros.js` / `api.js` / `chat.js`）**：
+   - `applyMacros` 与 `getMacroContext` 统一处理渲染层（`applyMacros → escapeHTML → formatRich` 防 XSS）与请求组装层；`syncChatMacrosIfNeeded()` 在切换回 `#/chat` 时按需原地刷新含 `{{` 的消息气泡。
+   - `selectWorldEntriesWithContext` 对 `{{user}}` 触发词在主角未启用时做防「你」误触过滤，并以广度优先 2 层递归扫描避免循环引用死循环。
+4. **双模式回复灵感助手（`api.js` / `chat.js`）**：
+   - `#btn-help-think` 按输入框是否为空自动切换「✨ 帮我想想 / ✨ 帮我润色」，取最近 6 条上下文通过非流式低开销请求生成 3 条候选，点击填充支持 Undo 撤销，切换角色/发送消息自动中止并收起 `#suggest-tray`。
 
-**实测结果（最终编辑后跑通）**：
-- 新增角色卡导入专项验证（`verify-chara-io.mjs`）：**15/15 通过**（覆盖 PNG V3 优先 V2、UTF-8 中文解码、头像自动压缩提取、`character_book` 独立世界书映射与跨刷新保留、微信转发损坏/纯 PNG 错误引导、V1 JSON 字典式世界书、预设/无预设与开场白 `{{char}}`/`{{user}}` 宏展开、320px 窄屏无横向溢出）。
+**实测结果（最终代码编辑后全量跑通）**：
+- 新增综合专项验证（`verify-chara-io.mjs`）：**15/15 通过**（覆盖 iOS `accept`、纯 PNG 微信提示、PNG V3 导入与 `yetan.color`、多开场白无 Reroll 与开聊锁定、改主角名原地同步与 XSS 转义、`{{user}}` 防误触、2 层递归与环形引用保护、双模式帮我想想/润色、编辑多开场白保留历史、V2 PNG 导出回导无损、320px 角色/聊天页无溢出）。
 - `verify-fixes.mjs`：**25/25 通过**。
-- 原有全量 13 套端到端回归：**323 条 e2e + 30 条冒烟 + 8 条注入断言全部通过**（`13/13` 脚本零失败，无意外控制台错误）。
+- 原有全量 13 套端到端回归：**323 条 e2e + 30 条 UI 冒烟 + 8 条注入断言全部通过**（`13/13` 脚本零失败，零控制台错误）。

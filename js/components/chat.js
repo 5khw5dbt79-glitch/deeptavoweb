@@ -1,23 +1,34 @@
 // chat.js — 聊天页
 import { ICONS } from '../icons.js';
 import * as state from '../state.js';
-import { streamChat, summarizeHistory, historyLimit, APIError } from '../api.js';
+import { streamChat, summarizeHistory, historyLimit, generateReplySuggestions, APIError } from '../api.js';
+import { applyMacros } from '../macros.js';
 import { isUsableAvatar } from '../avatar.js';
 import { navigate } from '../router.js';
 
 let abortController = null;
+let suggestAbort = null;
 let confirmFn = null;
 const PAGE_SIZE = 50;
 const PAGE_STEP = 40;
 let visibleLimit = PAGE_SIZE;
 let editingMessageId = null;
 let lastCharScopeId = null;
+let lastMacroKey = '';
+
+function hideSuggestionTray() {
+  suggestAbort?.abort();
+  suggestAbort = null;
+  const tray = $('#suggest-tray');
+  if (tray) tray.hidden = true;
+}
 
 export function resetVisibleLimit(charId = state.getState().activeCharacterId) {
   if (charId === lastCharScopeId) return;
   lastCharScopeId = charId;
   visibleLimit = PAGE_SIZE;
   editingMessageId = null;
+  hideSuggestionTray();
 }
 
 const $ = (sel) => document.querySelector(sel);
@@ -72,12 +83,13 @@ function fmtTime(ts) {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
-function toast(msg) {
+function toast(msg, isError = false) {
   const el = $('#toast');
   el.textContent = msg;
+  el.classList.toggle('is-error', !!isError);
   el.hidden = false;
   clearTimeout(toast._t);
-  toast._t = setTimeout(() => { el.hidden = true; }, 2600);
+  toast._t = setTimeout(() => { el.hidden = true; el.classList.remove('is-error'); }, isError ? 3400 : 2600);
 }
 
 export function setStatus(kind, text) {
@@ -95,7 +107,7 @@ function userAvatarHTML(char) {
   return '<div class="message-avatar user">你</div>';
 }
 
-function variantTools(msg) {
+function variantTools(msg, index = 0, totalMessages = 1) {
   if (msg.status === 'streaming') return '';
   if (msg.status === 'error') {
     return `
@@ -104,12 +116,16 @@ function variantTools(msg) {
       </div>`;
   }
   const isAssistant = msg.role === 'assistant';
+  const isFirstGreeting = Boolean(msg.isGreeting || (index === 0 && isAssistant));
   const total = msg.variants?.length || 0;
   const idx = (msg.variantIndex ?? 0) + 1;
+  // 开场白不提供 ⟳ 重生成；用户开始对话后锁定开场白切换，防止上下文割裂
+  const showReroll = isAssistant && !isFirstGreeting;
+  const showVariantNav = isAssistant && total > 1 && (!isFirstGreeting || totalMessages <= 1);
   return `
     <div class="message-tools">
-      ${isAssistant ? `<button class="icon-btn xs" data-action="reroll" data-id="${msg.id}" title="重新生成这条回复" aria-label="重新生成这条回复"><span class="icon">${ICONS.refresh}</span></button>` : ''}
-      ${isAssistant && total > 1 ? `<span class="variant-nav">
+      ${showReroll ? `<button class="icon-btn xs" data-action="reroll" data-id="${msg.id}" title="重新生成这条回复" aria-label="重新生成这条回复"><span class="icon">${ICONS.refresh}</span></button>` : ''}
+      ${showVariantNav ? `<span class="variant-nav">
         <button class="icon-btn xs" data-action="variant-prev" data-id="${msg.id}" aria-label="上一个版本"><span class="icon">${ICONS.left}</span></button>
         <span class="variant-label">${idx} / ${total}</span>
         <button class="icon-btn xs" data-action="variant-next" data-id="${msg.id}" aria-label="下一个版本"><span class="icon">${ICONS.right}</span></button>
@@ -120,7 +136,7 @@ function variantTools(msg) {
     </div>`;
 }
 
-function renderMessage(msg, char) {
+function renderMessage(msg, char, index = 0, totalMessages = 1, macroCtx = null) {
   const isUser = msg.role === 'user';
   const author = isUser ? '你' : (char?.name || '角色');
   const color = isUser ? '#3a3a40' : (char?.color || '#E0B872');
@@ -136,6 +152,8 @@ function renderMessage(msg, char) {
     : `<div class="message-avatar ${charHasImage ? 'has-image' : ''}" style="background:${color}">${charHasImage
       ? `<img src="${char.avatar}" alt="">`
       : escapeHTML(author.slice(0, 1))}</div>`;
+  const ctx = macroCtx || state.getMacroContext(char?.id, char);
+  const displayContent = applyMacros(msg.content || '', ctx);
   const bodyContent = isEditing
     ? `<div class="msg-editor">
         <textarea class="form-textarea msg-edit-input" rows="4" data-edit-id="${msg.id}" aria-label="编辑消息内容">${escapeHTML(msg.content || '')}</textarea>
@@ -144,7 +162,7 @@ function renderMessage(msg, char) {
           <button type="button" class="primary-btn sm-btn" data-action="save-edit-msg" data-id="${msg.id}">保存</button>
         </div>
       </div>`
-    : `<div class="${textCls}">${formatRich(msg.content, !isUser)}</div>${statusLine}${variantTools(msg)}`;
+    : `<div class="${textCls}">${formatRich(displayContent, !isUser)}</div>${statusLine}${variantTools(msg, index, totalMessages)}`;
   return `
     <div class="${cls}" data-msg-id="${msg.id}" style="--msg-color:${color}">
       ${avatar}
@@ -203,6 +221,7 @@ export function renderChat() {
 
   const box = $('#messages');
   if (!char) {
+    lastMacroKey = '';
     box.innerHTML = `
       <div class="empty-state">
         <div class="empty-mark"><span class="icon">${ICONS.chat}</span></div>
@@ -211,24 +230,48 @@ export function renderChat() {
         <button class="primary-btn" data-action="goto-characters"><span class="icon">${ICONS.plus}</span><span>新建角色</span></button>
       </div>`;
   } else if (msgs.length === 0) {
+    const macroCtx = state.getMacroContext(char.id, char);
+    lastMacroKey = `${char.id}|${macroCtx.char}|${macroCtx.user}`;
     box.innerHTML = `
       <div class="empty-state">
         <div class="empty-mark" style="color:${char.color}"><span class="icon">${ICONS.chat}</span></div>
         <div class="empty-title">与 ${escapeHTML(char.name)} 的对话</div>
-        <div class="empty-desc">${escapeHTML(char.description || char.systemPrompt)}</div>
+        <div class="empty-desc">${escapeHTML(applyMacros(char.description || char.systemPrompt, macroCtx))}</div>
         <div class="empty-desc">在下方输入第一句话开始。</div>
       </div>`;
   } else {
+    const macroCtx = state.getMacroContext(char.id, char);
+    lastMacroKey = `${char.id}|${macroCtx.char}|${macroCtx.user}`;
     const hiddenCount = Math.max(0, msgs.length - visibleLimit);
     const shown = hiddenCount > 0 ? msgs.slice(-visibleLimit) : msgs;
     const moreBtn = hiddenCount > 0
       ? `<div class="load-more-wrap"><button type="button" class="secondary-btn sm-btn" data-action="load-more-messages">加载更早消息（还有 ${hiddenCount} 条）</button></div>`
       : '';
-    box.innerHTML = `<div class="messages-inner">${moreBtn}${shown.map(m => renderMessage(m, char)).join('')}</div>`;
+    box.innerHTML = `<div class="messages-inner">${moreBtn}${shown.map((m, i) => renderMessage(m, char, hiddenCount + i, msgs.length, macroCtx)).join('')}</div>`;
   }
   $('#composer-input').disabled = !char;
   $('#send-btn').disabled = !char;
+  if ($('#btn-help-think')) $('#btn-help-think').disabled = !char;
   requestAnimationFrame(() => scrollToBottom(true));
+}
+
+/** 切回对话页或更改主角名后，按需原地刷新包含 {{char}}/{{user}} 的已渲染气泡 */
+export function syncChatMacrosIfNeeded() {
+  const char = state.activeCharacter();
+  if (!char) return;
+  const ctx = state.getMacroContext(char.id, char);
+  const currentKey = `${char.id}|${ctx.char}|${ctx.user}`;
+  if (currentKey === lastMacroKey) return;
+  lastMacroKey = currentKey;
+
+  const container = $('#messages');
+  if (!container) return;
+  for (const msg of state.activeMessages()) {
+    if (!msg.content || !msg.content.includes('{{')) continue;
+    const textEl = container.querySelector(`.message[data-msg-id="${msg.id}"] .message-text`);
+    if (!textEl) continue;
+    textEl.innerHTML = formatRich(applyMacros(msg.content, ctx), msg.role !== 'user');
+  }
 }
 
 function autoGrow() {
@@ -243,22 +286,26 @@ function autoGrow() {
 }
 
 /** 局部更新一条消息的正文（流式 / 切换版本都走这里，不整页重渲染） */
-function paintMessageText(id, text, streaming = false) {
+function paintMessageText(id, text, streaming = false, isUser = false) {
   const el = document.querySelector(`.message[data-msg-id="${id}"] .message-text`);
   if (!el) return;
-  el.innerHTML = formatRich(text);
+  const char = state.activeCharacter();
+  const resolved = applyMacros(text, state.getMacroContext(char?.id, char));
+  el.innerHTML = formatRich(resolved, !isUser);
   el.classList.toggle('streaming', !!streaming);
 }
 
 /** 局部替换单条消息 DOM（生成结束 / 失败 / 中止 / 重试开始时复用已有列表，避免整页重绘） */
 function refreshMessageNode(messageId, char) {
-  const msg = state.activeMessages().find(m => m.id === messageId);
+  const msgs = state.activeMessages();
+  const idx = msgs.findIndex(m => m.id === messageId);
+  const msg = idx >= 0 ? msgs[idx] : null;
   const el = document.querySelector(`.message[data-msg-id="${messageId}"]`);
   if (!msg || !el) {
     renderChat();
     return;
   }
-  el.outerHTML = renderMessage(msg, char).replace('class="message ', 'class="message no-anim ');
+  el.outerHTML = renderMessage(msg, char, idx, msgs.length).replace('class="message ', 'class="message no-anim ');
 }
 
 /** 增量追加消息节点；若当前处于空态则走 renderChat 切换到消息列表 */
@@ -268,7 +315,13 @@ function appendMessageNodes(list, char) {
     renderChat();
     return;
   }
-  inner.insertAdjacentHTML('beforeend', list.map(m => renderMessage(m, char)).join(''));
+  const msgs = state.activeMessages();
+  const baseIdx = Math.max(0, msgs.length - list.length);
+  inner.insertAdjacentHTML('beforeend', list.map((m, i) => renderMessage(m, char, baseIdx + i, msgs.length)).join(''));
+  // 用户刚发送第一轮后锁定多开场白切换，防止中途切换撕裂上下文
+  if (baseIdx === 1 && msgs[0]?.variants?.length > 1 && (msgs[0].isGreeting || msgs[0].role === 'assistant')) {
+    refreshMessageNode(msgs[0].id, char);
+  }
   scrollToBottom(true, true);
 }
 
@@ -408,6 +461,8 @@ export async function sendMessage() {
 
   input.value = '';
   autoGrow();
+  syncHelpBtnLabel();
+  hideSuggestionTray();
 
   // 先归档（可能调用一次低温摘要请求），再取历史快照
   await archiveIfNeeded(char, s.settings);
@@ -583,7 +638,8 @@ function loadMoreMessages() {
   const moreBtn = hiddenCount > 0
     ? `<div class="load-more-wrap"><button type="button" class="secondary-btn sm-btn" data-action="load-more-messages">加载更早消息（还有 ${hiddenCount} 条）</button></div>`
     : '';
-  box.innerHTML = `<div class="messages-inner">${moreBtn}${shown.map(m => renderMessage(m, char)).join('')}</div>`;
+  const macroCtx = state.getMacroContext(char.id, char);
+  box.innerHTML = `<div class="messages-inner">${moreBtn}${shown.map((m, i) => renderMessage(m, char, hiddenCount + i, msgs.length, macroCtx)).join('')}</div>`;
   box.scrollTop = Math.max(0, box.scrollHeight - prevBottom);
 }
 
@@ -629,7 +685,13 @@ function deleteSingleMessage(messageId) {
     if (editingMessageId === messageId) editingMessageId = null;
     state.removeMessage(char.id, messageId);
     const el = document.querySelector(`.message[data-msg-id="${messageId}"]`);
-    if (el && state.activeMessages().length > 0) el.remove();
+    const remaining = state.activeMessages();
+    if (el && remaining.length > 0) {
+      el.remove();
+      if (remaining.length === 1 && remaining[0].variants?.length > 1 && (remaining[0].isGreeting || remaining[0].role === 'assistant')) {
+        refreshMessageNode(remaining[0].id, char);
+      }
+    }
     else renderChat();
     toast('已删除消息');
   }, '删除');
@@ -720,6 +782,67 @@ function insertPair(pair) {
   ta.focus();
   ta.setSelectionRange(caret, caret);
   autoGrow();
+  syncHelpBtnLabel();
+}
+
+function syncHelpBtnLabel() {
+  const btn = $('#btn-help-think');
+  const ta = $('#composer-input');
+  if (!btn || btn.disabled || !ta) return;
+  btn.textContent = ta.value.trim().length > 0 ? '✨ 帮我润色' : '✨ 帮我想想';
+}
+
+async function fetchAndShowSuggestions() {
+  const char = state.activeCharacter();
+  if (!char) return;
+  const ta = $('#composer-input');
+  const btn = $('#btn-help-think');
+  const trayEl = $('#suggest-tray');
+  const listEl = $('#suggest-list');
+  const trayTitleEl = trayEl?.querySelector('.suggest-tray-head span');
+  if (!ta || !btn || !trayEl || !listEl) return;
+
+  const draft = ta.value.trim();
+  const isPolish = draft.length > 0;
+  suggestAbort?.abort();
+  suggestAbort = new AbortController();
+
+  btn.disabled = true;
+  btn.textContent = isPolish ? '✨ 润色中…' : '✨ 思考中…';
+
+  try {
+    const items = await generateReplySuggestions(char.id, { draft, signal: suggestAbort.signal });
+    if (!items.length) throw new Error('未生成有效建议，请重试');
+    if (trayTitleEl) {
+      trayTitleEl.textContent = isPolish ? '润色与扩写建议（点击替换草稿）' : '灵感建议（点击填入）';
+    }
+    listEl.innerHTML = '';
+    items.forEach((text) => {
+      const itemBtn = document.createElement('button');
+      itemBtn.type = 'button';
+      itemBtn.className = 'suggest-item';
+      itemBtn.textContent = text;
+      itemBtn.addEventListener('click', () => {
+        ta.focus();
+        ta.setSelectionRange(0, ta.value.length);
+        // 优先走 execCommand 保留浏览器 Undo 栈（Ctrl/Cmd+Z 可撤销回原草稿）
+        if (!document.execCommand?.('insertText', false, text)) {
+          ta.setRangeText(text, 0, ta.value.length, 'end');
+        }
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+        trayEl.hidden = true;
+      });
+      listEl.appendChild(itemBtn);
+    });
+    trayEl.hidden = false;
+  } catch (err) {
+    if (err.name !== 'AbortError') {
+      toast(`生成失败：${err?.message || '请稍后重试'}`, true);
+    }
+  } finally {
+    btn.disabled = false;
+    syncHelpBtnLabel();
+  }
 }
 
 function stopGeneration() {
@@ -804,7 +927,10 @@ function bindVisualViewport() {
 export function initChat(confirm) {
   confirmFn = confirm;
   const input = $('#composer-input');
-  input.addEventListener('input', autoGrow);
+  input.addEventListener('input', () => {
+    autoGrow();
+    syncHelpBtnLabel();
+  });
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
@@ -850,6 +976,10 @@ export function handleChatAction(action, id, el) {
     switchVariant(id, 1);
   } else if (action === 'insert-pair') {
     insertPair(el?.dataset.pair || '「」');
+  } else if (action === 'help-think' || action === 'refresh-suggestions') {
+    fetchAndShowSuggestions();
+  } else if (action === 'close-suggestions') {
+    hideSuggestionTray();
   } else if (action === 'open-sessions') {
     openSessions();
   } else if (action === 'close-sessions') {

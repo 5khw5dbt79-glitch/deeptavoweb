@@ -101,7 +101,7 @@
     padding-top: calc(var(--sp-6) + env(safe-area-inset-top));
   }
   /* iOS Safari 在字号 < 16px 的输入框聚焦时会自动放大页面 */
-  .composer-input, .form-input, .form-textarea, .form-select,
+  .composer-input, .form-input, .form-textarea, .form-select, .alt-textarea,
   #appearance-tag-input, #preset-name-input, #preset-desc-input {
     font-size: 16px;
   }
@@ -115,7 +115,7 @@
   .icon-btn::after, .block-grip::after { content: ""; position: absolute; inset: -6px; }
   .switch input { inset: -11px -4px; }
   .composer-tools { gap: 5px; }
-  .rp-key { height: 28px; padding: 0 9px; font-size: 13px; }
+  .rp-key, .ai-think-btn { height: 28px; padding: 0 9px; font-size: 13px; }
 
   /* 键盘弹出：收起底部导航栏，把整页高度让给键盘 */
   body.kb-open .tabbar { display: none !important; }
