@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#121214">
+  <meta name="theme-color" content="#0d131f">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="夜谈">
@@ -63,6 +63,7 @@
             <button class="chat-title-btn" data-action="open-drawer">
               <span class="chat-title" id="chat-character-name">未选择角色</span>
               <span class="chat-subtitle" id="chat-model-name">未配置模型</span>
+              <span class="chat-character-desc" id="chat-character-desc"></span>
             </button>
           </div>
           <div class="chat-header-actions">
@@ -77,6 +78,12 @@
         </header>
 
         <div class="messages" id="messages" role="log" aria-live="polite"></div>
+        <dialog id="message-actions" class="message-actions" aria-label="消息操作">
+          <button type="button" data-action="copy-msg"><span class="icon" data-icon="copy"></span>复制正文</button>
+          <button type="button" data-action="edit-msg"><span class="icon" data-icon="edit"></span>编辑消息</button>
+          <button type="button" data-action="fork-msg"><span class="icon" data-icon="branch"></span>从此分叉新对话</button>
+          <button type="button" data-action="delete-msg"><span class="icon" data-icon="trash"></span>删除消息</button>
+        </dialog>
 
         <button class="scroll-bottom-btn" id="scroll-bottom-btn" data-icon="down" data-action="scroll-bottom" aria-label="回到底部"></button>
 
@@ -85,6 +92,10 @@
             <div class="suggest-tray-head">
               <div id="writing-modes" role="group" aria-label="帮写方式"></div>
               <button type="button" class="icon-btn" data-action="close-suggestions" aria-label="关闭帮写"><span class="icon" data-icon="close"></span></button>
+            </div>
+            <div class="writing-preferences">
+              <label>语气<select id="writing-tone" aria-label="帮写语气"></select></label>
+              <label>篇幅<select id="writing-length" aria-label="帮写篇幅"></select></label>
             </div>
             <div class="writing-options">
               <input id="writing-direction" maxlength="160" aria-label="写作方向" placeholder="方向（可选），如委婉拒绝">

@@ -112,6 +112,21 @@ function userAvatarHTML(char) {
   return '<div class="message-avatar user">你</div>';
 }
 
+// 所有消息共用一个操作面板，避免长对话重复渲染整套按钮。
+export function openMessageActions(trigger, id) {
+  const panel = $('#message-actions');
+  for (const button of panel.querySelectorAll('[data-action]')) button.dataset.id = id;
+  const rect = trigger.getBoundingClientRect();
+  panel.showModal();
+  const width = document.documentElement.clientWidth;
+  const height = document.documentElement.clientHeight;
+  const left = Math.max(8, Math.min(rect.left, width - panel.offsetWidth - 8));
+  const top = rect.bottom + panel.offsetHeight + 12 <= height
+    ? rect.bottom + 4 : Math.max(8, rect.top - panel.offsetHeight - 4);
+  panel.style.left = left + 'px';
+  panel.style.top = top + 'px';
+}
+
 function variantTools(msg, index = 0, totalMessages = 1) {
   if (msg.status === 'streaming') return '';
   if (msg.status === 'error') {
@@ -128,6 +143,7 @@ function variantTools(msg, index = 0, totalMessages = 1) {
   const showReroll = isAssistant && !isFirstGreeting;
   const canContinue = showReroll && msg.content?.trim();
   const showVariantNav = isAssistant && total > 1 && (!isFirstGreeting || totalMessages <= 1);
+  if (!showVariantNav && !showReroll) return '';
   return `
     <div class="message-tools">
       ${canContinue ? `<button class="continue-btn" data-action="continue-msg" data-id="${msg.id}" title="续写并保留原版"><span class="icon">${ICONS.feather}</span>续写</button>` : ''}
@@ -137,10 +153,6 @@ function variantTools(msg, index = 0, totalMessages = 1) {
         <span class="variant-label">${idx} / ${total}</span>
         <button class="icon-btn xs" data-action="variant-next" data-id="${msg.id}" aria-label="下一个版本" ${idx === total ? 'disabled' : ''}><span class="icon">${ICONS.right}</span></button>
       </span>` : ''}
-      <button class="icon-btn xs" data-action="copy-msg" data-id="${msg.id}" title="复制正文" aria-label="复制正文"><span class="icon">${ICONS.copy}</span></button>
-      <button class="icon-btn xs" data-action="edit-msg" data-id="${msg.id}" title="编辑消息" aria-label="编辑消息"><span class="icon">${ICONS.edit}</span></button>
-      <button class="icon-btn xs" data-action="fork-msg" data-id="${msg.id}" title="从此分叉新对话" aria-label="从此分叉新对话"><span class="icon">${ICONS.branch}</span></button>
-      <button class="icon-btn xs" data-action="delete-msg" data-id="${msg.id}" title="删除消息" aria-label="删除消息"><span class="icon">${ICONS.trash}</span></button>
     </div>`;
 }
 
@@ -161,6 +173,8 @@ function renderMessage(msg, char, index = 0, totalMessages = 1, macroCtx = null)
     : `<div class="message-avatar ${charHasImage ? 'has-image' : ''}" style="background:${color}">${charHasImage
       ? `<img src="${char.avatar}" alt="">`
       : escapeHTML(author.slice(0, 1))}</div>`;
+  const more = isEditing || ['error', 'streaming'].includes(msg.status) ? '' :
+    `<button type="button" class="icon-btn msg-more" data-action="more-msg" data-id="${msg.id}" aria-label="更多消息操作" aria-haspopup="dialog" aria-controls="message-actions" title="更多消息操作"><span class="icon">${ICONS.more}</span></button>`;
   const displayContent = applyMacros(msg.content || '', ctx);
   const bodyContent = isEditing
     ? `<div class="msg-editor">
@@ -175,7 +189,7 @@ function renderMessage(msg, char, index = 0, totalMessages = 1, macroCtx = null)
     <div class="${cls}" data-msg-id="${msg.id}" style="--msg-color:${color}">
       ${avatar}
       <div class="message-body">
-        <div class="message-meta"><span class="message-author">${escapeHTML(author)}</span><span class="message-time">${fmtTime(msg.createdAt)}</span></div>
+        <div class="message-meta"><span class="message-author">${escapeHTML(author)}</span><span class="message-time">${fmtTime(msg.createdAt)}</span>${more}</div>
         ${bodyContent}
       </div>
     </div>`;
@@ -230,6 +244,7 @@ export function renderChat() {
   else if (!abortController && connection === 'idle') setStatus('ready', '已配置');
 
   $('#chat-character-name').textContent = char ? char.name : '未选择角色';
+  $('#chat-character-desc').textContent = char ? state.expandMacros(char.description, char).trim().split('\n')[0] : '';
   $('#chat-model-name').textContent = char ? (s.settings.model || 'deepseek-chat') : '未配置模型';
 
   const box = $('#messages');
@@ -920,6 +935,11 @@ export function initChat(confirm) {
   confirmFn = confirm;
   const input = $('#composer-input');
   initWriting();
+  const actions = $('#message-actions');
+  actions.addEventListener('click', (e) => {
+    // 点击菜单外或选择操作时先关闭，后续由 app.js 委派给原来的消息处理逻辑。
+    if (e.target === actions || e.target.closest('button')) actions.close();
+  });
   input.addEventListener('input', autoGrow);
   input.addEventListener('keydown', (e) => {
     if (!input.value && !editingMessageId && !abortController && !e.isComposing && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {

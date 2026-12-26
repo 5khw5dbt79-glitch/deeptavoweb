@@ -1,35 +1,37 @@
 /* variables.css — 设计 token */
 :root {
-  /* 低饱和暖炭黑基底 + 半透明层级 */
-  --bg: #0e1014;
-  --surface: #161920;
-  --surface-glass: rgba(22, 25, 32, .8);
-  --surface-raised: #1e222b;
-  --surface-hover: #262b36;
+  /* 夜谈 · Stitch 夜读书房配色 */
+  --bg: #0d131f;
+  --surface: #131a27;
+  --surface-glass: rgba(19, 26, 39, .92);
+  --surface-raised: #1a202c;
+  --surface-hover: #293140;
   --border: rgba(255, 255, 255, .08);
   --border-strong: rgba(255, 255, 255, .14);
 
   /* 文字三角色 */
-  --text-primary: #e4e6eb;
-  --text-secondary: #a6adb9;
-  --text-muted: #8a919e;
+  --text-primary: #eef0fa;
+  --text-secondary: #b7bece;
+  --text-muted: #969eb0;
 
   /* 强调（暖琥珀） */
-  --accent: #e0b872;
-  --accent-text: #e8b86d;
-  --accent-soft: rgba(224, 184, 114, .12);
+  --accent: #ffc676;
+  --accent-text: #ffc676;
+  --accent-soft: rgba(255, 198, 118, .12);
 
   /* RP 三色排版 */
-  --rp-quote: #e8b86d;
-  --rp-inner: #7da6d8;
-  --rp-action: #8fb39b;
+  --rp-quote: #ffc676;
+  --rp-inner: #a7d6f7;
+  --rp-action: #b3ccbf;
 
   /* 语义 */
   --error: #d98a7a;
   --success: #7fb08a;
 
   /* 字体 */
-  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-title: "Noto Serif SC", "Songti SC", "STSong", "SimSun", serif;
+  --font-meta: "Spline Sans Mono", "SFMono-Regular", Consolas, monospace;
+  --font-ui: "Noto Sans SC", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   --fs-body: 15px;
   --fs-title: 17px;
   --fs-page: 22px;

@@ -41,15 +41,20 @@ try {
   const generate = page.locator('[data-action="refresh-suggestions"]');
   const items = page.locator('.suggest-item');
   const last = page.locator('.message').last();
+  assert.equal(await page.locator('#character-nav .active small').textContent(), '旧书店店员');
   await style.selectOption('scene');
   await help.click();
   assert.equal(await page.locator('[aria-pressed=true][data-mode]').getAttribute('data-mode'), 'voice');
   assert.ok(await page.isDisabled('[data-mode=polish]'));
+  await page.selectOption('#writing-tone', 'quiet');
+  await page.selectOption('#writing-length', 'short');
   await page.fill('#writing-direction', '先道谢');
   await generate.click();
   await items.last().waitFor();
   assert.equal(await items.count(), 3);
   assert.match(requests[0][0].content, /第一人称/);
+  assert.match(requests[0][0].content, /语气克制/);
+  assert.match(requests[0][0].content, /10–30 字/);
   for (const part of ['小满', '爽朗', '先道谢', '欢迎，小满', '旧书店店员']) {
     assert.ok(requests[0][1].content.includes(part), part);
   }
@@ -59,6 +64,8 @@ try {
   assert.equal(requests.length, 1);
   await help.click();
   assert.equal(await page.getAttribute('[data-mode=polish]', 'aria-pressed'), 'true');
+  assert.equal(await page.inputValue('#writing-tone'), 'auto');
+  assert.equal(await page.inputValue('#writing-length'), 'auto');
   for (const [mode, prompt] of [['polish', /精炼/], ['expand', /丰富表达/], ['ideas', /试探追问/]]) {
     await page.click('[data-mode=' + mode + ']');
     await generate.click();
@@ -74,6 +81,12 @@ try {
   await last.locator('.continue-btn').waitFor();
   assert.match(requests.at(-1).at(-2).content, /沉浸叙事/);
   assert.equal(await last.locator('.rp-quote').textContent(), '“写给你的。”');
+  const menu = page.locator('#message-actions');
+  await page.locator('.message.user .msg-more').click();
+  await menu.locator('[data-action=edit-msg]').click();
+  assert.ok(await menu.isHidden());
+  assert.equal(await page.inputValue('.message.user .msg-edit-input'), '「谁寄来的？」');
+  await page.locator('.msg-edit-input').press('Escape');
   await last.locator('.continue-btn').click();
   await last.locator('.variant-label').waitFor();
   assert.equal(requests.at(-1).at(-2).content, original);
@@ -97,6 +110,8 @@ try {
   fail = false;
   await generate.click();
   await items.first().waitFor();
+  await page.selectOption('#writing-tone', 'warm');
+  assert.equal(await items.count(), 0);
   await input.fill('更新的草稿');
   assert.equal(await items.count(), 0);
   // 旧请求在修改草稿后才返回，也不能填入新建议。
@@ -126,6 +141,11 @@ try {
   assert.equal(await style.inputValue(), 'scene');
   assert.equal(await last.locator('.message-text').textContent(), original + '\n\n' + addition);
   await page.setViewportSize({ width: 320, height: 640 });
+  await last.locator('.msg-more').click();
+  const menuRect = await menu.boundingBox();
+  assert.ok(menuRect.x >= 0 && menuRect.x + menuRect.width <= 320 && menuRect.y + menuRect.height <= 640);
+  await page.keyboard.press('Escape');
+  await menu.waitFor({ state: 'hidden' });
   await help.click();
   await generate.click();
   await items.first().waitFor();
@@ -133,6 +153,16 @@ try {
     const el = document.querySelector(selector);
     return el.scrollWidth <= el.clientWidth;
   })));
+  await page.setViewportSize({ width: 390, height: 420 });
+  await page.waitForSelector('body.kb-open', { state: 'attached' });
+  await page.fill('#writing-direction', '语气更安静');
+  await page.press('#writing-direction', 'Enter');
+  await items.first().waitFor();
+  const firstRect = await items.first().boundingBox();
+  const trayRect = await page.locator('#suggest-tray').boundingBox();
+  assert.ok(firstRect.y >= trayRect.y && firstRect.y + firstRect.height <= trayRect.y + trayRect.height);
+  await items.first().click();
+  assert.equal(await input.inputValue(), '「谁寄来的？」');
   assert.deepEqual(errors, []);
   console.log('PASS  帮写模式、草稿保护、风格、流式续写、失败回退、快捷键、持久化与窄屏布局');
 } finally {

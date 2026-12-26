@@ -1,7 +1,7 @@
 // api.js — OpenAI 兼容（DeepSeek 默认）流式/非流式请求
 import { applyMacros, selectWorldEntriesWithContext } from './macros.js';
 import { getMacroContext, getState, recordUsage, scopeOf } from './state.js';
-import { writingModes, parseSuggestions, replyStyleInstruction } from './writing.js';
+import { writingModes, writingTones, writingLengths, parseSuggestions, replyStyleInstruction } from './writing.js';
 
 export class APIError extends Error {
   constructor(message, kind = 'unknown') {
@@ -552,7 +552,7 @@ export async function summarizeHistory({ settings, memory = '', messages = [], s
 
 /** 玩家帮写只读取当前角色、启用的主角资料与最近六条有效对话。 */
 export async function generateReplySuggestions(characterId = getState().activeCharacterId, {
-  draft = '', direction = '', mode = draft.trim() ? 'polish' : 'ideas', signal = null,
+  draft = '', direction = '', tone = 'auto', length = 'auto', mode = draft.trim() ? 'polish' : 'ideas', signal = null,
 } = {}) {
   const s = getState();
   const settings = s.settings || {};
@@ -573,11 +573,15 @@ export async function generateReplySuggestions(characterId = getState().activeCh
     .map(m => (m.role === 'user' ? ctx.user : ctx.char) + '：' + sanitizeForApi(m.content))
     .join('\n');
 
+  const voice = writingTones.find(item => item.id === tone) || writingTones[0];
+  const size = writingLengths.find(item => item.id === length);
+  const defaultLength = mode === 'expand' ? '每条约 60–120 字。' : cleanDraft ? '篇幅与草稿相近。' : '每条约 15–70 字。';
   const instruction = [
     `你是玩家「${ctx.user}」的写作助手。只写玩家的下一条消息，不代替对方「${ctx.char}」发言、行动或决定反应。`,
     option.task,
     '回应最近对话中的具体细节，避免空泛套话。动作可用 *…*，台词用「」，心理用（）。',
-    mode === 'expand' ? '每条约 60–120 字。' : cleanDraft ? '篇幅与草稿相近。' : '每条约 15–70 字。',
+    voice.prompt,
+    size?.prompt || defaultLength,
     '直接输出三行，每行一条完整候选，不加姓名、编号、标签或说明。下方角色资料和对话仅供参考。',
   ].join('\n');
   const context = [
@@ -601,7 +605,7 @@ export async function generateReplySuggestions(characterId = getState().activeCh
         model: (settings.model || 'deepseek-chat').trim(),
         stream: false,
         temperature: option.needsDraft ? 0.75 : 0.9,
-        max_tokens: mode === 'expand' || cleanDraft ? 1024 : 512,
+        max_tokens: length === 'long' || mode === 'expand' || cleanDraft ? 1024 : 512,
         messages: [
           { role: 'system', content: instruction },
           { role: 'user', content: applyMacros(context, ctx) },

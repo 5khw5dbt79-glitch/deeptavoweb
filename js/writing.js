@@ -17,10 +17,25 @@ export function replyStyleInstruction(id) {
   ].join('\n');
 }
 
+export const writingTones = [
+  { id: 'auto', label: '跟随语境', prompt: '沿用玩家原有的语气和称呼。' },
+  { id: 'warm', label: '温柔', prompt: '语气温柔，回应对方的具体感受，避免空泛安慰。' },
+  { id: 'playful', label: '俏皮', prompt: '语气俏皮，从对方话里挑一个细节轻轻打趣。' },
+  { id: 'quiet', label: '克制', prompt: '语气克制，用停顿或小动作表达没说出口的话。' },
+  { id: 'direct', label: '直率', prompt: '语气直率，明确表达自己的意图，不绕弯子。' },
+];
+
+export const writingLengths = [
+  { id: 'auto', label: '自动' },
+  { id: 'short', label: '简短', prompt: '每条约 10–30 字，抓住一个重点。' },
+  { id: 'regular', label: '适中', prompt: '每条约 40–80 字。' },
+  { id: 'long', label: '细致', prompt: '每条约 90–150 字，用具体细节丰富表达，避免重复。' },
+];
+
 export const writingModes = [
   { id: 'ideas', label: '找灵感', hint: '从三个不同角度接话', task: '分别从顺势回应、试探追问、主动行动三个角度写，三条要有不同的意图。' },
   { id: 'voice', label: '帮我写', hint: '按主角设定和你的说话习惯起草', task: '模仿玩家最近的用词、句长与称呼，结合主角性格和双方关系，写出三种可以直接发送的第一人称回应。若有草稿，沿着它的意思写完整。' },
-  { id: 'polish', label: '润色', needsDraft: true, hint: '保留原意，让表达更自然', task: '保留草稿的事实、意图和语气，分别写出精炼、口语、含蓄三个版本，不推进额外剧情。' },
+  { id: 'polish', label: '润色', needsDraft: true, hint: '保留原意，让表达更自然', task: '保留草稿的事实和意图，分别写出精炼、口语、含蓄三个版本，不推进额外剧情。' },
   { id: 'expand', label: '扩写', needsDraft: true, hint: '为草稿补充动作、感受或场景细节', task: '保留草稿原意与事实，分别通过玩家的动作、感受、眼前环境丰富表达，不虚构过往经历。' },
 ];
 

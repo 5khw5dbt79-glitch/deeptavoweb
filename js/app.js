@@ -23,10 +23,11 @@ function renderSidebar() {
   }
   nav.innerHTML = s.characters.map(c => {
     const hasImage = isUsableAvatar(c.avatar);
+    const description = state.expandMacros(c.description, c).trim().split('\n')[0];
     return `
     <button class="nav-item ${c.id === s.activeCharacterId ? 'active' : ''}" data-action="select-character" data-id="${c.id}">
       <span class="avatar-dot ${hasImage ? 'has-image' : ''}" style="background:${c.color}">${hasImage ? `<img src="${c.avatar}" alt="">` : escapeHTML(c.name.slice(0, 1))}</span>
-      <span class="nav-item-label">${escapeHTML(c.name)}</span>
+      <span class="nav-item-label"><strong>${escapeHTML(c.name)}</strong>${description ? `<small>${escapeHTML(description)}</small>` : ''}</span>
     </button>`;
   }).join('');
 }
@@ -70,7 +71,10 @@ function onRoute(page) {
     el.classList.toggle('active', el.dataset.route === `#/${page}`);
   });
   closeDrawer();
-  if (page !== 'chat') chat.hideSuggestionTray();
+  if (page !== 'chat') {
+    chat.hideSuggestionTray();
+    $('#message-actions').close();
+  }
   if (page === 'chat') {
     chat.renderChat();
     chat.syncChatMacrosIfNeeded();
@@ -96,6 +100,7 @@ document.addEventListener('click', (e) => {
     case 'send': chat.handleChatAction('send'); break;
     case 'retry': chat.handleChatAction('retry', id); break;
     case 'scroll-bottom': chat.handleChatAction('scroll-bottom'); break;
+    case 'more-msg': chat.openMessageActions(el, id); break;
     case 'copy-msg':
     case 'continue-msg':
     case 'reroll': chat.handleChatAction(action, id); break;
@@ -152,7 +157,7 @@ document.addEventListener('click', (e) => {
 
 // ESC 关闭浮层
 document.addEventListener('keydown', (e) => {
-  if (e.key !== 'Escape') return;
+  if (e.key !== 'Escape' || $('#message-actions').open) return;
   if (!$('#sessions-modal').hidden) chat.closeSessions();
   else if (!$('#character-modal').hidden) characters.closeCharacterModal();
   else if (!$('#world-modal').hidden) world.closeWorldModal();
