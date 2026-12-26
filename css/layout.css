@@ -6,7 +6,7 @@
 .page.is-active { display: flex; flex-direction: column; }
 
 /* 聊天页 */
-.page-chat { position: relative; }
+.page-chat { position: relative; overflow: hidden; background: radial-gradient(ellipse at 50% 0%, #1a202c80, transparent 70%); }
 .chat-header {
   display: flex; align-items: center; gap: var(--sp-2); flex: 0 0 auto;
   height: 60px; padding: 0 var(--sp-4); border-bottom: 1px solid var(--border);
@@ -76,8 +76,9 @@
 }
 .sidebar-head { display: flex; align-items: center; justify-content: space-between; padding: 0 var(--sp-2) var(--sp-5); }
 .brand { display: flex; align-items: center; gap: var(--sp-2); }
-.brand-mark { width: 18px; height: 18px; border-radius: 5px; background: var(--accent); display: inline-block; }
-.brand-name { font-size: 16px; font-weight: 500; letter-spacing: .02em; }
+.brand-mark.icon { width: 28px; height: 28px; flex-basis: 28px; color: var(--accent); }
+.brand-mark.icon svg { width: 24px; height: 24px; }
+.brand-name { font-size: 18px; font-weight: 600; letter-spacing: .12em; }
 .sidebar-close { display: none; }
 .sidebar-foot { padding-top: var(--sp-3); border-top: 1px solid var(--border); margin-top: var(--sp-3); }
 .drawer-mask { display: none; }
@@ -99,4 +100,5 @@
 .page-chat > .chat-header,
 .page-chat > .messages,
 .page-chat > .composer-wrap { position: relative; z-index: 1; }
-.page-chat > .scroll-bottom-btn { z-index: 2; }
+.page-chat > .scroll-bottom-btn { z-index: 2; bottom: calc(var(--composer-height, 160px) + 8px); }
+.scroll-bottom-btn svg { width: 18px; height: 18px; stroke: currentColor; stroke-width: 1.6; fill: none; }

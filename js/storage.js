@@ -463,6 +463,7 @@ function normalizeCharacter(raw) {
   const greeting = String(raw.greeting || '');
   const char = {
     id: String(raw.id),
+    replyStyle: String(raw.replyStyle || 'preset'),
     name: String(raw.name || '未命名角色'),
     description: String(raw.description || ''),
     systemPrompt: String(raw.systemPrompt || ''),

@@ -1,5 +1,6 @@
 // settings.js — 设置页
 import * as state from '../state.js';
+import { replyStyleInstruction } from '../writing.js';
 import * as storage from '../storage.js';
 import { buildSystem, estimateTokens, testConnection, composePlanParts, historyLimit } from '../api.js';
 
@@ -47,7 +48,7 @@ function updateEstimate() {
     : buildSystem(char, buckets, settings, world, state.activePresetText(char), state.scopeOf(char.id).protagonist?.name?.trim() || '');
   // 历史底部的规则与缓存后置块是以独立 system 消息注入的，也要算进设定开销
   const depthRules = plan ? (plan.depthRules || []) : (buckets.depth || []);
-  const depthText = [depthRules.map(r => r.text).join('\n'), plan?.dynamicSuffix || ''].filter(Boolean).join('\n');
+  const depthText = [depthRules.map(r => r.text).join('\n'), plan?.dynamicSuffix || '', plan?.postHistory, replyStyleInstruction(char.replyStyle)].filter(Boolean).join('\n');
 
   let recent = state.activeMessages().filter(m => m.status !== 'error' && m.content)
     .slice(-historyLimit(settings));

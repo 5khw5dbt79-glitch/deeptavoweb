@@ -25,7 +25,7 @@
     <aside id="sidebar" class="sidebar" aria-label="角色导航">
       <div class="sidebar-head">
         <div class="brand">
-          <span class="brand-mark" aria-hidden="true"></span>
+          <span class="brand-mark icon" data-icon="moon" aria-hidden="true"></span>
           <span class="brand-name">夜谈</span>
         </div>
         <button class="icon-btn sidebar-close" data-action="close-drawer" aria-label="关闭侧栏"></button>
@@ -35,6 +35,9 @@
       </button>
       <nav class="character-nav" id="character-nav" aria-label="角色列表"></nav>
       <div class="sidebar-foot">
+        <button class="nav-item" data-route="#/characters">
+          <span class="icon" data-icon="users"></span><span>角色管理</span>
+        </button>
         <button class="nav-item" data-route="#/world">
           <span class="icon" data-icon="globe"></span><span>世界书</span>
         </button>
@@ -63,6 +66,10 @@
             </button>
           </div>
           <div class="chat-header-actions">
+            <label class="reply-style" title="角色回复风格">
+              <span class="icon" data-icon="feather"></span>
+              <select id="reply-style" aria-label="角色回复风格"></select>
+            </label>
             <span class="status" id="connection-status"><span class="status-dot"></span><span class="status-text">未配置</span></span>
             <button class="icon-btn" data-action="open-sessions" aria-label="对话记录" title="对话记录"><span class="icon" data-icon="history"></span></button>
             <button class="icon-btn" data-route="#/settings" aria-label="设置"></button>
@@ -71,31 +78,33 @@
 
         <div class="messages" id="messages" role="log" aria-live="polite"></div>
 
-        <button class="scroll-bottom-btn" id="scroll-bottom-btn" data-action="scroll-bottom" aria-label="回到底部"></button>
+        <button class="scroll-bottom-btn" id="scroll-bottom-btn" data-icon="down" data-action="scroll-bottom" aria-label="回到底部"></button>
 
         <div class="composer-wrap">
-          <div id="suggest-tray" class="suggest-tray" hidden>
+          <section id="suggest-tray" class="suggest-tray" aria-label="帮写回复" hidden>
             <div class="suggest-tray-head">
-              <span>灵感建议（点击填入）</span>
-              <div class="suggest-tray-actions">
-                <button type="button" data-action="refresh-suggestions">⟳ 换一批</button>
-                <button type="button" data-action="close-suggestions" aria-label="关闭">×</button>
-              </div>
+              <div id="writing-modes" role="group" aria-label="帮写方式"></div>
+              <button type="button" class="icon-btn" data-action="close-suggestions" aria-label="关闭帮写"><span class="icon" data-icon="close"></span></button>
             </div>
+            <div class="writing-options">
+              <input id="writing-direction" maxlength="160" aria-label="写作方向" placeholder="方向（可选），如委婉拒绝">
+              <button class="primary-btn sm-btn" type="button" data-action="refresh-suggestions">生成建议</button>
+            </div>
+            <div id="writing-status" role="status"></div>
             <div id="suggest-list" class="suggest-list"></div>
-          </div>
-          <div class="composer-tools" id="composer-tools" role="group" aria-label="快捷插入符号">
-            <button class="rp-key" type="button" data-action="insert-pair" data-pair="「」" aria-label="插入台词引号，光标停在中间" title="插入「」，光标停在中间">「台词」</button>
-            <button class="rp-key" type="button" data-action="insert-pair" data-pair="（）" aria-label="插入心理独白括号，光标停在中间" title="插入（），光标停在中间">（心理）</button>
-            <button class="rp-key" type="button" data-action="insert-pair" data-pair="*" aria-label="插入动作描写标记，光标停在中间" title="插入 *动作*，光标停在中间">*动作*</button>
-            <button class="rp-key" type="button" data-action="insert-pair" data-pair="……" aria-label="插入省略号" title="插入省略号">……</button>
-            <button class="ai-think-btn" id="btn-help-think" type="button" data-action="help-think">✨ 帮我想想</button>
-          </div>
+          </section>
           <div class="composer" id="composer">
-            <textarea id="composer-input" class="composer-input" rows="1" placeholder="说点什么…" aria-label="输入消息"></textarea>
-            <button class="send-btn" id="send-btn" data-action="send" aria-label="发送"></button>
+            <textarea id="composer-input" class="composer-input" rows="1" placeholder="写下你的回应…" aria-label="输入消息"></textarea>
+            <div class="composer-tools" id="composer-tools" role="group" aria-label="写作工具">
+              <button class="rp-key" type="button" data-action="insert-pair" data-pair="「」" aria-label="插入台词引号，光标停在中间" title="插入「」，光标停在中间">「台词」</button>
+              <button class="rp-key" type="button" data-action="insert-pair" data-pair="（）" aria-label="插入心理独白括号，光标停在中间" title="插入（），光标停在中间">（心理）</button>
+              <button class="rp-key" type="button" data-action="insert-pair" data-pair="*" aria-label="插入动作描写标记，光标停在中间" title="插入 *动作*，光标停在中间">*动作*</button>
+              <button class="rp-key" type="button" data-action="insert-pair" data-pair="……" aria-label="插入省略号" title="插入省略号">……</button>
+              <button class="ai-think-btn" id="btn-help-think" type="button" data-action="help-think" aria-controls="suggest-tray" aria-expanded="false"><span class="icon" data-icon="spark"></span>帮写</button>
+              <button class="send-btn" id="send-btn" data-action="send" aria-label="发送"></button>
+            </div>
           </div>
-          <div class="composer-hint">Enter 发送 · Shift + Enter 换行</div>
+          <div class="composer-hint">Enter 发送　 Shift + Enter 换行　 ↑ 编辑末条　 ← → 切换版本</div>
         </div>
       </section>
 

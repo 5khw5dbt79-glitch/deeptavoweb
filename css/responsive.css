@@ -114,11 +114,35 @@
   .icon-btn, .block-grip, .switch { position: relative; }
   .icon-btn::after, .block-grip::after { content: ""; position: absolute; inset: -6px; }
   .switch input { inset: -11px -4px; }
-  .composer-tools { gap: 5px; }
-  .rp-key, .ai-think-btn { height: 28px; padding: 0 9px; font-size: 13px; }
+  .chat-header-actions { gap: 6px; }
+  .chat-header { gap: 4px; padding-inline: 8px; }
+  .status-text { display: none; }
+  .reply-style { padding: 0 4px; }
+  .reply-style .icon { display: none; }
+  .reply-style select { font-size: 12px; }
+  .composer-wrap { padding-inline: 10px; }
+  .composer, .suggest-tray { padding: 9px; }
+  .composer-tools, #writing-modes { gap: 2px; }
+  .rp-key, .ai-think-btn { height: 34px; padding: 0 5px; font-size: 13px; }
+  .ai-think-btn { gap: 3px; margin-right: 4px; }
+  #writing-direction { font-size: 16px; }
+  #writing-modes button { padding: 7px; }
+  .message { gap: 8px; }
+  .message-tools { gap: 2px; }
+  .message-tools .icon-btn::after { inset: 0; }
+  .message-text, .message.user .message-text { padding: 9px 12px; }
+  .variant-nav { gap: 0; }
+  .message-tools .variant-nav .icon-btn { width: 26px; }
 
   /* 键盘弹出：收起底部导航栏，把整页高度让给键盘 */
   body.kb-open .tabbar { display: none !important; }
   body.kb-open .composer-wrap { padding-bottom: var(--sp-2); }
-  body.kb-open .scroll-bottom-btn { bottom: calc(88px + env(safe-area-inset-bottom)); }
+  body.kb-open .suggest-tray { max-height: min(40dvh, max(112px, calc(var(--app-height, 100dvh) - 260px))); }
+  body.kb-open .composer-input { max-height: min(120px, calc(var(--app-height, 100dvh) * .2)); overflow-y: auto !important; }
+}
+@media (max-width: 374px) {
+  .rp-key { font-size: 12px; padding: 0 3px; }
+  .ai-think-btn .icon, .chat-header-actions .status { display: none; }
+  .messages { padding-inline: 10px; }
+  #writing-modes button { padding-inline: 5px; }
 }

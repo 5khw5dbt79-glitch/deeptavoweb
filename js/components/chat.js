@@ -1,13 +1,14 @@
 // chat.js — 聊天页
 import { ICONS } from '../icons.js';
 import * as state from '../state.js';
-import { streamChat, summarizeHistory, historyLimit, generateReplySuggestions, APIError } from '../api.js';
+import { streamChat, summarizeHistory, historyLimit, APIError } from '../api.js';
 import { applyMacros } from '../macros.js';
 import { isUsableAvatar } from '../avatar.js';
 import { navigate } from '../router.js';
+import { initWriting, syncWritingControls, hideSuggestionTray, toggleWriting, fetchAndShowSuggestions } from './writing.js';
+export { hideSuggestionTray };
 
 let abortController = null;
-let suggestAbort = null;
 let confirmFn = null;
 const PAGE_SIZE = 50;
 const PAGE_STEP = 40;
@@ -16,15 +17,18 @@ let editingMessageId = null;
 let lastCharScopeId = null;
 let lastMacroKey = '';
 
-function hideSuggestionTray() {
-  suggestAbort?.abort();
-  suggestAbort = null;
-  const tray = $('#suggest-tray');
-  if (tray) tray.hidden = true;
-}
+// 切换角色时保留各自尚未发出的草稿，仅存在本次页面内。
+const drafts = new Map();
 
 export function resetVisibleLimit(charId = state.getState().activeCharacterId) {
   if (charId === lastCharScopeId) return;
+  const input = $('#composer-input');
+  if (lastCharScopeId && input.value) drafts.set(lastCharScopeId, input.value);
+  const ids = new Set(state.getState().characters.map(c => c.id));
+  for (const id of drafts.keys()) if (!ids.has(id)) drafts.delete(id);
+  input.value = drafts.get(charId) || '';
+  drafts.delete(charId);
+  autoGrow();
   lastCharScopeId = charId;
   visibleLimit = PAGE_SIZE;
   editingMessageId = null;
@@ -44,7 +48,7 @@ function escapeHTML(str = '') {
  * - 其余叙述（动作 / 环境 / 场景）统一灰绿，*星号*包裹的动作也归到这一类
  * 先按三类切分再逐段转义，避免 HTML 标签被二次处理。
  */
-const RP_TOKEN = /「[^」\n]*」|（[^）\n]*）|\*[^*\n]*[\u4e00-\u9fff][^*\n]*\*/g;
+const RP_TOKEN = /“[^”\n]*”|「[^」\n]*」|（[^）\n]*）|\*[^*\n]*[\u4e00-\u9fff][^*\n]*\*/g;
 
 /**
  * @param {string} text
@@ -63,7 +67,7 @@ function formatRich(text = '', narrator = true) {
   for (const m of raw.matchAll(RP_TOKEN)) {
     pushPlain(raw.slice(last, m.index));
     const seg = m[0];
-    if (seg.startsWith('「')) out.push(`<span class="rp-quote">${escapeHTML(seg)}</span>`);
+    if (seg.startsWith('「') || seg.startsWith('“')) out.push(`<span class="rp-quote">${escapeHTML(seg)}</span>`);
     else if (seg.startsWith('（')) out.push(`<span class="rp-inner">${escapeHTML(seg)}</span>`);
     else out.push(`<span class="rp-action">${escapeHTML(seg.slice(1, -1))}</span>`);
     last = m.index + seg.length;
@@ -95,6 +99,7 @@ function toast(msg, isError = false) {
 export function setStatus(kind, text) {
   const el = $('#connection-status');
   el.dataset.state = kind;
+  el.title = text;
   el.querySelector('.status-text').textContent = text;
 }
 
@@ -121,15 +126,18 @@ function variantTools(msg, index = 0, totalMessages = 1) {
   const idx = (msg.variantIndex ?? 0) + 1;
   // 开场白不提供 ⟳ 重生成；用户开始对话后锁定开场白切换，防止上下文割裂
   const showReroll = isAssistant && !isFirstGreeting;
+  const canContinue = showReroll && msg.content?.trim();
   const showVariantNav = isAssistant && total > 1 && (!isFirstGreeting || totalMessages <= 1);
   return `
     <div class="message-tools">
+      ${canContinue ? `<button class="continue-btn" data-action="continue-msg" data-id="${msg.id}" title="续写并保留原版"><span class="icon">${ICONS.feather}</span>续写</button>` : ''}
       ${showReroll ? `<button class="icon-btn xs" data-action="reroll" data-id="${msg.id}" title="重新生成这条回复" aria-label="重新生成这条回复"><span class="icon">${ICONS.refresh}</span></button>` : ''}
       ${showVariantNav ? `<span class="variant-nav">
-        <button class="icon-btn xs" data-action="variant-prev" data-id="${msg.id}" aria-label="上一个版本"><span class="icon">${ICONS.left}</span></button>
+        <button class="icon-btn xs" data-action="variant-prev" data-id="${msg.id}" aria-label="上一个版本" ${idx === 1 ? 'disabled' : ''}><span class="icon">${ICONS.left}</span></button>
         <span class="variant-label">${idx} / ${total}</span>
-        <button class="icon-btn xs" data-action="variant-next" data-id="${msg.id}" aria-label="下一个版本"><span class="icon">${ICONS.right}</span></button>
+        <button class="icon-btn xs" data-action="variant-next" data-id="${msg.id}" aria-label="下一个版本" ${idx === total ? 'disabled' : ''}><span class="icon">${ICONS.right}</span></button>
       </span>` : ''}
+      <button class="icon-btn xs" data-action="copy-msg" data-id="${msg.id}" title="复制正文" aria-label="复制正文"><span class="icon">${ICONS.copy}</span></button>
       <button class="icon-btn xs" data-action="edit-msg" data-id="${msg.id}" title="编辑消息" aria-label="编辑消息"><span class="icon">${ICONS.edit}</span></button>
       <button class="icon-btn xs" data-action="fork-msg" data-id="${msg.id}" title="从此分叉新对话" aria-label="从此分叉新对话"><span class="icon">${ICONS.branch}</span></button>
       <button class="icon-btn xs" data-action="delete-msg" data-id="${msg.id}" title="删除消息" aria-label="删除消息"><span class="icon">${ICONS.trash}</span></button>
@@ -138,7 +146,8 @@ function variantTools(msg, index = 0, totalMessages = 1) {
 
 function renderMessage(msg, char, index = 0, totalMessages = 1, macroCtx = null) {
   const isUser = msg.role === 'user';
-  const author = isUser ? '你' : (char?.name || '角色');
+  const ctx = macroCtx || state.getMacroContext(char?.id, char);
+  const author = isUser ? ctx.user : (char?.name || '角色');
   const color = isUser ? '#3a3a40' : (char?.color || '#E0B872');
   let cls = `message ${msg.role}`;
   if (msg.status === 'error') cls += ' error';
@@ -152,7 +161,6 @@ function renderMessage(msg, char, index = 0, totalMessages = 1, macroCtx = null)
     : `<div class="message-avatar ${charHasImage ? 'has-image' : ''}" style="background:${color}">${charHasImage
       ? `<img src="${char.avatar}" alt="">`
       : escapeHTML(author.slice(0, 1))}</div>`;
-  const ctx = macroCtx || state.getMacroContext(char?.id, char);
   const displayContent = applyMacros(msg.content || '', ctx);
   const bodyContent = isEditing
     ? `<div class="msg-editor">
@@ -214,7 +222,12 @@ export function renderChat() {
   const char = state.activeCharacter();
   const msgs = state.activeMessages();
 
+  resetVisibleLimit(char?.id || null);
+  hideSuggestionTray();
   applyChatBackground(char);
+  const connection = $('#connection-status').dataset.state;
+  if (!abortController && !s.settings.apiKey.trim()) setStatus('idle', '未配置');
+  else if (!abortController && connection === 'idle') setStatus('ready', '已配置');
 
   $('#chat-character-name').textContent = char ? char.name : '未选择角色';
   $('#chat-model-name').textContent = char ? (s.settings.model || 'deepseek-chat') : '未配置模型';
@@ -224,10 +237,13 @@ export function renderChat() {
     lastMacroKey = '';
     box.innerHTML = `
       <div class="empty-state">
-        <div class="empty-mark"><span class="icon">${ICONS.chat}</span></div>
+        <div class="empty-mark"><span class="icon">${ICONS.moon}</span></div>
         <div class="empty-title">还没有角色</div>
-        <div class="empty-desc">先创建一个角色，设定它的身份与说话方式，然后开始对话。</div>
-        <button class="primary-btn" data-action="goto-characters"><span class="icon">${ICONS.plus}</span><span>新建角色</span></button>
+        <div class="empty-desc">为角色写下性格和开场白，或导入已有的角色卡。</div>
+        <div class="chat-start">
+          <button class="primary-btn" data-action="goto-characters"><span class="icon">${ICONS.users}</span>前往角色页</button>
+          <button class="secondary-btn" data-action="import-character"><span class="icon">${ICONS.upload}</span>导入角色卡</button>
+        </div>
       </div>`;
   } else if (msgs.length === 0) {
     const macroCtx = state.getMacroContext(char.id, char);
@@ -237,7 +253,7 @@ export function renderChat() {
         <div class="empty-mark" style="color:${char.color}"><span class="icon">${ICONS.chat}</span></div>
         <div class="empty-title">与 ${escapeHTML(char.name)} 的对话</div>
         <div class="empty-desc">${escapeHTML(applyMacros(char.description || char.systemPrompt, macroCtx))}</div>
-        <div class="empty-desc">在下方输入第一句话开始。</div>
+        <div class="empty-desc">写下第一句话，或用「帮写」构思开场。</div>
       </div>`;
   } else {
     const macroCtx = state.getMacroContext(char.id, char);
@@ -251,7 +267,9 @@ export function renderChat() {
   }
   $('#composer-input').disabled = !char;
   $('#send-btn').disabled = !char;
-  if ($('#btn-help-think')) $('#btn-help-think').disabled = !char;
+  $('.composer-wrap').hidden = !char;
+  syncWritingControls(!!abortController);
+  autoGrow();
   requestAnimationFrame(() => scrollToBottom(true));
 }
 
@@ -301,6 +319,7 @@ function refreshMessageNode(messageId, char) {
   const idx = msgs.findIndex(m => m.id === messageId);
   const msg = idx >= 0 ? msgs[idx] : null;
   const el = document.querySelector(`.message[data-msg-id="${messageId}"]`);
+  if (char.id !== state.activeCharacter()?.id) return;
   if (!msg || !el) {
     renderChat();
     return;
@@ -351,6 +370,7 @@ async function archiveIfNeeded(char, settings) {
       memory: scope.memory?.content || '',
       messages: batch,
     });
+    if (state.getState().conversations[char.id] !== msgs) return null;
     state.setScopeMemory(char.id, result.text);
     state.dropMessages(char.id, start + batch.length);
     toast(`已把最早 ${batch.length} 条对话归档进长期记忆`);
@@ -368,7 +388,7 @@ async function archiveIfNeeded(char, settings) {
 const STREAM_SAVE_INTERVAL_MS = 1500;
 
 /** 共用的流式请求执行器（发送 / 重试 / 重新生成共用同一套流程与中止管理） */
-async function runChatCompletion({ char, messageId, history, userInput, busyLabel, onAbort, onError }) {
+async function runChatCompletion({ char, messageId, history, userInput, continueFrom = '', busyLabel, onAbort, onError }) {
   const s = state.getState();
   const msgBox = $('#messages');
   msgBox?.classList.add('is-streaming');
@@ -376,6 +396,8 @@ async function runChatCompletion({ char, messageId, history, userInput, busyLabe
   abortController = new AbortController();
   updateSendButton();
 
+  // 接口每次回调的是累计正文，续写时只拼一次原版。
+  const combine = (text) => continueFrom ? continueFrom + '\n\n' + text.trimStart() : text;
   let rafId = 0;
   let pendingText = null;
   let lastSavedAt = Date.now();
@@ -398,13 +420,15 @@ async function runChatCompletion({ char, messageId, history, userInput, busyLabe
       history,
       userInput,
       userName: state.scopeOf(char.id).protagonist?.name?.trim() || '',
+      continueFrom,
       signal: abortController.signal,
       onUsage: (usage) => state.recordUsage(usage, {
         characterId: char.id,
         characterName: char.name,
         model: s.settings.model,
       }),
-      onDelta: (fullText) => {
+      onDelta: (generated) => {
+        const fullText = combine(generated);
         const now = Date.now();
         const shouldSave = now - lastSavedAt >= STREAM_SAVE_INTERVAL_MS;
         if (shouldSave) lastSavedAt = now;
@@ -422,14 +446,14 @@ async function runChatCompletion({ char, messageId, history, userInput, busyLabe
       },
     });
     cancelPendingPaint();
-    state.addMessageVariant(char.id, messageId, full);
+    state.addMessageVariant(char.id, messageId, combine(full));
     setStatus('ready', '已连接');
     refreshMessageNode(messageId, char);
     scrollToBottom(false, true);
   } catch (err) {
     cancelPendingPaint();
     if (err.name === 'AbortError') {
-      const partial = state.activeMessages().find(m => m.id === messageId)?.content || '';
+      const partial = state.getState().conversations[char.id]?.find(m => m.id === messageId)?.content || '';
       onAbort?.(partial);
     } else {
       onError?.(err);
@@ -461,7 +485,6 @@ export async function sendMessage() {
 
   input.value = '';
   autoGrow();
-  syncHelpBtnLabel();
   hideSuggestionTray();
 
   // 先归档（可能调用一次低温摘要请求），再取历史快照
@@ -469,10 +492,10 @@ export async function sendMessage() {
 
   // 必须是快照：appendMessage 会修改 conversations 里的同一个数组，
   // 若直接传引用，本次输入会被重复塞进 history（等于同一句话发两次）
-  const history = [...state.activeMessages()];
+  const history = [...(s.conversations[char.id] || [])];
   const userMsg = state.appendMessage(char.id, { role: 'user', content: text });
   const placeholder = state.appendMessage(char.id, { role: 'assistant', content: '', status: 'streaming' });
-  appendMessageNodes([userMsg, placeholder], char);
+  if (char.id === state.activeCharacter()?.id) appendMessageNodes([userMsg, placeholder], char);
 
   await runChatCompletion({
     char,
@@ -537,6 +560,7 @@ export function closeSessions() {
 function startNewChat() {
   const char = state.activeCharacter();
   if (!char) return;
+  if (abortController) return toast('请先停止生成');
   const count = state.activeMessages().length;
   confirmFn?.(
     '开始新对话',
@@ -556,6 +580,7 @@ function startNewChat() {
 function restoreSession(id) {
   const char = state.activeCharacter();
   if (!char) return;
+  if (abortController) return toast('请先停止生成');
   if (!state.restoreSession(id, char.id)) return;
   closeSessions();
   renderChat();
@@ -647,6 +672,8 @@ function startEditMessage(messageId) {
   if (abortController) return;
   const char = state.activeCharacter();
   if (!char) return;
+  hideSuggestionTray();
+  if (editingMessageId && editingMessageId !== messageId) cancelEditMessage(editingMessageId);
   editingMessageId = messageId;
   refreshMessageNode(messageId, char);
   const ta = document.querySelector(`.msg-edit-input[data-edit-id="${messageId}"]`);
@@ -666,6 +693,7 @@ function saveEditMessage(messageId) {
     return;
   }
   editingMessageId = null;
+  hideSuggestionTray();
   state.editMessage(char.id, messageId, val);
   refreshMessageNode(messageId, char);
   toast('消息已保存');
@@ -683,6 +711,7 @@ function deleteSingleMessage(messageId) {
   if (!char) return;
   confirmFn?.('删除消息', '确定删除这条消息吗？删除后无法恢复。', () => {
     if (editingMessageId === messageId) editingMessageId = null;
+    hideSuggestionTray();
     state.removeMessage(char.id, messageId);
     const el = document.querySelector(`.message[data-msg-id="${messageId}"]`);
     const remaining = state.activeMessages();
@@ -716,12 +745,14 @@ function forkAtMessage(messageId) {
 }
 
 /** 重新生成：用这条回复之前的上下文再要一版，旧版本保留在 variants 里 */
-async function rerollMessage(messageId) {
+async function rerollMessage(messageId, extend = false) {
   if (abortController) return;
   const ctx = findTurnContext(messageId);
   if (!ctx) return;
   const s = state.getState();
   const previous = ctx.msg.content;
+  const previousStatus = ctx.msg.status;
+  if (extend && (!previous.trim() || ctx.msg !== state.activeMessages().at(-1))) return;
 
   if (!s.settings.apiKey.trim()) {
     toast('请先配置 API Key');
@@ -729,12 +760,15 @@ async function rerollMessage(messageId) {
     return;
   }
 
-  state.patchMessage(ctx.char.id, messageId, { content: '', status: 'streaming' });
+  state.patchMessage(ctx.char.id, messageId, {
+    content: extend ? previous : '', status: 'streaming',
+    ...(!ctx.msg.variants?.length && previous ? { variants: [previous], variantIndex: 0 } : {}),
+  });
   refreshMessageNode(messageId, ctx.char);
 
   const restorePrev = (toastMsg) => {
     // 失败就把原来那版放回去，不留空白
-    state.patchMessage(ctx.char.id, messageId, { content: previous, status: 'done' });
+    state.patchMessage(ctx.char.id, messageId, { content: previous, status: previousStatus });
     paintMessageText(messageId, previous, false);
     setStatus('ready', '已连接');
     toast(toastMsg);
@@ -745,24 +779,31 @@ async function rerollMessage(messageId) {
     messageId,
     history: ctx.history,
     userInput: ctx.userInput,
-    busyLabel: '重新生成',
-    onAbort: () => restorePrev('已停止重新生成'),
-    onError: (err) => restorePrev(err?.message || '重新生成失败'),
+    continueFrom: extend ? previous : '',
+    busyLabel: extend ? '续写中' : '重新生成',
+    onAbort: () => restorePrev(extend ? '已停止续写' : '已停止重新生成'),
+    onError: (err) => restorePrev(err?.message || '生成失败'),
   });
 }
 
 function switchVariant(messageId, delta) {
+  if (abortController) return;
   const char = state.activeCharacter();
   if (!char) return;
   const msg = state.activeMessages().find(m => m.id === messageId);
   if (!msg?.variants?.length) return;
   const next = Math.max(0, Math.min((msg.variantIndex || 0) + delta, msg.variants.length - 1));
   if (next === msg.variantIndex) return;
+  hideSuggestionTray();
   state.setMessageVariant(char.id, messageId, next);
   paintMessageText(messageId, msg.variants[next], false);
   const el = document.querySelector(`.message[data-msg-id="${messageId}"]`);
   const label = el?.querySelector('.variant-label');
-  if (label) label.textContent = `${next + 1} / ${msg.variants.length}`;
+  if (label) {
+    label.textContent = `${next + 1} / ${msg.variants.length}`;
+    el.querySelector('[data-action="variant-prev"]').disabled = next === 0;
+    el.querySelector('[data-action="variant-next"]').disabled = next === msg.variants.length - 1;
+  }
 }
 
 /** 快捷输入：插入成对符号并把光标放到中间 */
@@ -781,67 +822,17 @@ function insertPair(pair) {
   ta.value = ta.value.slice(0, start) + insert + ta.value.slice(end);
   ta.focus();
   ta.setSelectionRange(caret, caret);
-  autoGrow();
-  syncHelpBtnLabel();
+  ta.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
-function syncHelpBtnLabel() {
-  const btn = $('#btn-help-think');
-  const ta = $('#composer-input');
-  if (!btn || btn.disabled || !ta) return;
-  btn.textContent = ta.value.trim().length > 0 ? '✨ 帮我润色' : '✨ 帮我想想';
-}
-
-async function fetchAndShowSuggestions() {
-  const char = state.activeCharacter();
-  if (!char) return;
-  const ta = $('#composer-input');
-  const btn = $('#btn-help-think');
-  const trayEl = $('#suggest-tray');
-  const listEl = $('#suggest-list');
-  const trayTitleEl = trayEl?.querySelector('.suggest-tray-head span');
-  if (!ta || !btn || !trayEl || !listEl) return;
-
-  const draft = ta.value.trim();
-  const isPolish = draft.length > 0;
-  suggestAbort?.abort();
-  suggestAbort = new AbortController();
-
-  btn.disabled = true;
-  btn.textContent = isPolish ? '✨ 润色中…' : '✨ 思考中…';
-
+async function copyMessage(id) {
+  const msg = state.activeMessages().find(item => item.id === id);
+  if (!msg) return;
   try {
-    const items = await generateReplySuggestions(char.id, { draft, signal: suggestAbort.signal });
-    if (!items.length) throw new Error('未生成有效建议，请重试');
-    if (trayTitleEl) {
-      trayTitleEl.textContent = isPolish ? '润色与扩写建议（点击替换草稿）' : '灵感建议（点击填入）';
-    }
-    listEl.innerHTML = '';
-    items.forEach((text) => {
-      const itemBtn = document.createElement('button');
-      itemBtn.type = 'button';
-      itemBtn.className = 'suggest-item';
-      itemBtn.textContent = text;
-      itemBtn.addEventListener('click', () => {
-        ta.focus();
-        ta.setSelectionRange(0, ta.value.length);
-        // 优先走 execCommand 保留浏览器 Undo 栈（Ctrl/Cmd+Z 可撤销回原草稿）
-        if (!document.execCommand?.('insertText', false, text)) {
-          ta.setRangeText(text, 0, ta.value.length, 'end');
-        }
-        ta.dispatchEvent(new Event('input', { bubbles: true }));
-        trayEl.hidden = true;
-      });
-      listEl.appendChild(itemBtn);
-    });
-    trayEl.hidden = false;
-  } catch (err) {
-    if (err.name !== 'AbortError') {
-      toast(`生成失败：${err?.message || '请稍后重试'}`, true);
-    }
-  } finally {
-    btn.disabled = false;
-    syncHelpBtnLabel();
+    await navigator.clipboard.writeText(applyMacros(msg.content, state.getMacroContext()));
+    toast('已复制正文');
+  } catch {
+    toast('无法访问剪贴板，请选中文字复制', true);
   }
 }
 
@@ -850,6 +841,7 @@ function stopGeneration() {
 }
 
 function updateSendButton() {
+  syncWritingControls(!!abortController);
   const btn = $('#send-btn');
   if (abortController) {
     btn.classList.add('is-stop');
@@ -927,23 +919,52 @@ function bindVisualViewport() {
 export function initChat(confirm) {
   confirmFn = confirm;
   const input = $('#composer-input');
-  input.addEventListener('input', () => {
-    autoGrow();
-    syncHelpBtnLabel();
-  });
+  initWriting();
+  input.addEventListener('input', autoGrow);
   input.addEventListener('keydown', (e) => {
+    if (!input.value && !editingMessageId && !abortController && !e.isComposing && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+      const last = state.activeMessages().at(-1);
+      if (last && last.status !== 'error' && last.status !== 'streaming' && e.key === 'ArrowUp') {
+        e.preventDefault();
+        startEditMessage(last.id);
+      } else if (last?.role === 'assistant' && last.variants?.length > 1 && ['ArrowLeft', 'ArrowRight'].includes(e.key)) {
+        e.preventDefault();
+        switchVariant(last.id, e.key === 'ArrowLeft' ? -1 : 1);
+      }
+    }
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       sendMessage();
     }
   });
+  $('#messages').addEventListener('keydown', (e) => {
+    const id = e.target.dataset.editId;
+    if (!id || e.isComposing) return;
+    if (e.key === 'Escape') cancelEditMessage(id);
+    else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) saveEditMessage(id);
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (!editingMessageId) input.focus();
+  });
   $('#messages').addEventListener('scroll', updateScrollBtn);
   updateSendButton();
   bindVisualViewport();
+  const composer = $('.composer-wrap');
+  const box = $('#messages');
+  let lastHeight = box.clientHeight;
+  new ResizeObserver(() => {
+    // 展开帮写或输入多行时，正在阅读最新回复的用户继续停在末尾。
+    const wasAtEnd = box.scrollHeight - box.scrollTop - lastHeight < 40;
+    lastHeight = box.clientHeight;
+    if (wasAtEnd) box.scrollTo({ top: box.scrollHeight, behavior: 'instant' });
+    $('#page-chat').style.setProperty('--composer-height', composer.offsetHeight + 'px');
+    updateScrollBtn();
+  }).observe(composer);
 
   // 根据 API Key 状态初始化状态点
   const s = state.getState();
-  if (s.settings.apiKey.trim()) setStatus('ready', '已连接');
+  if (s.settings.apiKey.trim()) setStatus('ready', '已配置');
   else setStatus('idle', '未配置');
 }
 
@@ -956,8 +977,10 @@ export function handleChatAction(action, id, el) {
     scrollToBottom(true);
   } else if (action === 'goto-characters') {
     navigate('characters');
-  } else if (action === 'reroll') {
-    rerollMessage(id);
+  } else if (action === 'copy-msg') {
+    copyMessage(id);
+  } else if (action === 'reroll' || action === 'continue-msg') {
+    rerollMessage(id, action === 'continue-msg');
   } else if (action === 'edit-msg') {
     startEditMessage(id);
   } else if (action === 'save-edit-msg') {
@@ -976,7 +999,9 @@ export function handleChatAction(action, id, el) {
     switchVariant(id, 1);
   } else if (action === 'insert-pair') {
     insertPair(el?.dataset.pair || '「」');
-  } else if (action === 'help-think' || action === 'refresh-suggestions') {
+  } else if (action === 'help-think') {
+    toggleWriting();
+  } else if (action === 'refresh-suggestions') {
     fetchAndShowSuggestions();
   } else if (action === 'close-suggestions') {
     hideSuggestionTray();

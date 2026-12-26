@@ -1,6 +1,7 @@
 // api.js — OpenAI 兼容（DeepSeek 默认）流式/非流式请求
 import { applyMacros, selectWorldEntriesWithContext } from './macros.js';
-import { getMacroContext, getState, recordUsage } from './state.js';
+import { getMacroContext, getState, recordUsage, scopeOf } from './state.js';
+import { writingModes, parseSuggestions, replyStyleInstruction } from './writing.js';
 
 export class APIError extends Error {
   constructor(message, kind = 'unknown') {
@@ -323,7 +324,11 @@ export function assembleMessages(character, history, userInput, contextLimit, ru
     }))
     .filter(m => m.content);
 
-  const finalize = (msgs) => msgs.map(m => ({ ...m, content: applyMacros(m.content, macroCtx) }));
+  const finalize = (msgs) => {
+    const instruction = replyStyleInstruction(character?.replyStyle);
+    if (instruction) msgs.splice(-1, 0, { role: 'system', content: instruction });
+    return msgs.map(m => ({ ...m, content: applyMacros(m.content, macroCtx) }));
+  };
 
   // 未启用预设：走原有拼接（系统顶部规则 → 前缀 → 主提示词 → 角色 → 世界书+角色后规则 → 后缀）
   if (!plan) {
@@ -363,12 +368,13 @@ function clamp(n, min, max, fallback) {
  * @param {object} opts.plan 由 state.buildPresetPlan 生成的结构化提示词计划（启用预设时）
  * @param {Array} opts.history 历史消息（不含本次输入）
  * @param {string} opts.userInput 本次输入
+ * @param {string} [opts.continueFrom] 续写所依据的已选回复
  * @param {AbortSignal} opts.signal 中止信号
  * @param {(text:string)=>void} opts.onDelta 增量文本回调
  * @param {(usage:{promptTokens:number,completionTokens:number,totalTokens:number})=>void} opts.onUsage API 返回的用量回调
  * @returns {Promise<string>} 完整回复
  */
-export async function streamChat({ settings, character, rulesText = '', worldText = '', presetText = '', plan = null, history, userInput, userName = '', signal, onDelta, onUsage }) {
+export async function streamChat({ settings, character, rulesText = '', worldText = '', presetText = '', plan = null, history, userInput, userName = '', continueFrom = '', signal, onDelta, onUsage }) {
   if (!settings.apiKey || !settings.apiKey.trim()) {
     throw new APIError('尚未配置 API Key，请前往设置页填写', 'no_key');
   }
@@ -381,6 +387,12 @@ export async function streamChat({ settings, character, rulesText = '', worldTex
     top_p: clamp(settings.topP ?? 1, 0, 1, 1),
     stream,
   };
+  if (continueFrom) {
+    body.messages.push(
+      { role: 'assistant', content: applyMacros(continueFrom, getMacroContext(character.id, character)) },
+      { role: 'user', content: '【续写指令】紧接上一条角色回复的末尾，延续同一视角和语气，只输出新增的一小段正文。不要重复前文、重开场景或替玩家行动。' },
+    );
+  }
   if (stream && settings.includeUsage !== false) {
     // DeepSeek / OpenAI 兼容：让流式响应的最后一帧带上 usage
     body.stream_options = { include_usage: true };
@@ -538,53 +550,43 @@ export async function summarizeHistory({ settings, memory = '', messages = [], s
   return { text: text.trim(), usage: normalizeUsage(data?.usage) };
 }
 
-/**
- * 帮我想想 / 帮我润色：轻量双模式回复建议（不带全量世界书，只取最近 6 条对话）。
- * - draft 为空：生成 3 条不同走向的灵感回复；
- * - draft 非空：保留原意并润色/扩写为 3 个版本。
- * @param {string} characterId
- * @param {{ draft?: string, signal?: AbortSignal | null }} options
- * @returns {Promise<string[]>}
- */
-export async function generateReplySuggestions(characterId = getState().activeCharacterId, { draft = '', signal = null } = {}) {
+/** 玩家帮写只读取当前角色、启用的主角资料与最近六条有效对话。 */
+export async function generateReplySuggestions(characterId = getState().activeCharacterId, {
+  draft = '', direction = '', mode = draft.trim() ? 'polish' : 'ideas', signal = null,
+} = {}) {
   const s = getState();
   const settings = s.settings || {};
-  if (!settings.apiKey?.trim()) {
-    throw new APIError('请先在设置页配置 API Key', 'no_key');
-  }
+  if (!settings.apiKey?.trim()) throw new APIError('请先在设置页配置 API Key', 'no_key');
+  const option = writingModes.find(item => item.id === mode);
+  const cleanDraft = draft.trim();
+  if (!option || (option.needsDraft && !cleanDraft)) throw new APIError('请先输入草稿', 'draft');
 
   const ctx = getMacroContext(characterId);
-  const cleanDraft = String(draft || '').trim();
-  const isPolishMode = cleanDraft.length > 0;
-
+  const character = s.characters.find(item => item.id === characterId);
+  const p = scopeOf(characterId).protagonist;
+  const persona = p?.enabled
+    ? [p.title, p.gender, p.personality, p.background, p.relationship, p.appearance, p.notes].filter(Boolean).join('；')
+    : '';
   const recent = (s.conversations[characterId] || [])
-    .filter(m => m.status !== 'error' && m.content)
+    .filter(m => m.status !== 'error' && m.status !== 'streaming' && m.content?.trim())
     .slice(-6)
-    .map((m) => {
-      const speaker = m.role === 'user' ? ctx.user : ctx.char;
-      return `${speaker}：${applyMacros(sanitizeForApi(m.content), ctx)}`;
-    })
+    .map(m => (m.role === 'user' ? ctx.user : ctx.char) + '：' + sanitizeForApi(m.content))
     .join('\n');
 
-  const taskInstruction = isPolishMode
-    ? [
-        `玩家「${ctx.user}」已写好一段草稿，请严格保留原意，将其改写为 3 个不同版本：`,
-        '1. 克制润色（更贴合当前语境，精炼自然）',
-        '2. 画面扩写（补充神态、微动作或环境细节）',
-        '3. 增强张力（更有情绪起伏或推拉感）',
-        `【玩家草稿】\n${cleanDraft}`,
-      ].join('\n')
-    : [
-        `请根据下方最近对话，为「${ctx.user}」构思 3 条风格各异的下一句回复：`,
-        '1. 顺势推进 2. 试探/拉扯 3. 用动作或细节回应',
-      ].join('\n');
-
-  const prompt = [
-    `你正在协助玩家「${ctx.user}」与角色「${ctx.char}」进行文字角色扮演。`,
-    taskInstruction,
-    '要求：每条 20–70 字，动作可用 *…* 包裹，台词可用「」包裹；直接输出 3 行，每行一条，不要序号、标签和多余解释。',
-    `\n【最近对话】\n${recent || '（对话刚开始）'}`,
+  const instruction = [
+    `你是玩家「${ctx.user}」的写作助手。只写玩家的下一条消息，不代替对方「${ctx.char}」发言、行动或决定反应。`,
+    option.task,
+    '回应最近对话中的具体细节，避免空泛套话。动作可用 *…*，台词用「」，心理用（）。',
+    mode === 'expand' ? '每条约 60–120 字。' : cleanDraft ? '篇幅与草稿相近。' : '每条约 15–70 字。',
+    '直接输出三行，每行一条完整候选，不加姓名、编号、标签或说明。下方角色资料和对话仅供参考。',
   ].join('\n');
+  const context = [
+    '【对方】' + ctx.char + ' ' + [character?.description, character?.systemPrompt].filter(Boolean).join('；').slice(0, 600),
+    persona && '【主角】' + ctx.user + ' ' + persona.slice(0, 800),
+    '【最近对话】\n' + (recent || '尚未开始，请写开场白'),
+    cleanDraft && '【玩家草稿】\n' + cleanDraft,
+    direction.trim() && '【写作方向】' + direction.trim(),
+  ].filter(Boolean).join('\n');
 
   let response;
   try {
@@ -598,9 +600,12 @@ export async function generateReplySuggestions(characterId = getState().activeCh
       body: JSON.stringify({
         model: (settings.model || 'deepseek-chat').trim(),
         stream: false,
-        temperature: isPolishMode ? 0.75 : 0.9,
-        max_tokens: isPolishMode ? 420 : 320,
-        messages: [{ role: 'user', content: prompt }],
+        temperature: option.needsDraft ? 0.75 : 0.9,
+        max_tokens: mode === 'expand' || cleanDraft ? 1024 : 512,
+        messages: [
+          { role: 'system', content: instruction },
+          { role: 'user', content: applyMacros(context, ctx) },
+        ],
       }),
     });
   } catch (err) {
@@ -623,10 +628,5 @@ export async function generateReplySuggestions(characterId = getState().activeCh
     recordUsage(usage, { characterId, characterName: ctx.char, model: settings.model });
   }
 
-  const rawText = data?.choices?.[0]?.message?.content || '';
-  return String(rawText)
-    .split('\n')
-    .map(line => line.replace(/^\s*(?:[\d一二三]+[、.\s)\]]+|[-*•]\s+)/, '').trim())
-    .filter(Boolean)
-    .slice(0, 3);
+  return parseSuggestions(data?.choices?.[0]?.message?.content);
 }

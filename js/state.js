@@ -363,6 +363,13 @@ export function addCharacter(data) {
   return char;
 }
 
+export function setReplyStyle(id, replyStyle) {
+  const char = findCharacter(id);
+  if (!char) return;
+  char.replyStyle = replyStyle;
+  commit('replyStyle');
+}
+
 export function updateCharacter(id, data) {
   const char = state.characters.find(c => c.id === id);
   if (!char) return null;

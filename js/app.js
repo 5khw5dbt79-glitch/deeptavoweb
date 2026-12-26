@@ -25,7 +25,7 @@ function renderSidebar() {
     const hasImage = isUsableAvatar(c.avatar);
     return `
     <button class="nav-item ${c.id === s.activeCharacterId ? 'active' : ''}" data-action="select-character" data-id="${c.id}">
-      <span class="avatar-dot ${hasImage ? 'has-image' : ''}" style="background:${c.color}">${hasImage ? `<img src="${c.avatar}" alt="">` : ''}</span>
+      <span class="avatar-dot ${hasImage ? 'has-image' : ''}" style="background:${c.color}">${hasImage ? `<img src="${c.avatar}" alt="">` : escapeHTML(c.name.slice(0, 1))}</span>
       <span class="nav-item-label">${escapeHTML(c.name)}</span>
     </button>`;
   }).join('');
@@ -70,6 +70,7 @@ function onRoute(page) {
     el.classList.toggle('active', el.dataset.route === `#/${page}`);
   });
   closeDrawer();
+  if (page !== 'chat') chat.hideSuggestionTray();
   if (page === 'chat') {
     chat.renderChat();
     chat.syncChatMacrosIfNeeded();
@@ -95,7 +96,9 @@ document.addEventListener('click', (e) => {
     case 'send': chat.handleChatAction('send'); break;
     case 'retry': chat.handleChatAction('retry', id); break;
     case 'scroll-bottom': chat.handleChatAction('scroll-bottom'); break;
-    case 'reroll': chat.handleChatAction('reroll', id); break;
+    case 'copy-msg':
+    case 'continue-msg':
+    case 'reroll': chat.handleChatAction(action, id); break;
     case 'edit-msg': chat.handleChatAction('edit-msg', id); break;
     case 'save-edit-msg': chat.handleChatAction('save-edit-msg', id); break;
     case 'cancel-edit-msg': chat.handleChatAction('cancel-edit-msg', id); break;
@@ -157,6 +160,7 @@ document.addEventListener('keydown', (e) => {
   else if (!$('#memory-modal').hidden) world.closeMemoryModal();
   else if (!$('#rule-modal').hidden) rules.closeRuleModal();
   else if (!$('#confirm-modal').hidden) closeConfirm();
+  else if (!$('#suggest-tray').hidden) chat.hideSuggestionTray();
   else closeDrawer();
 });
 

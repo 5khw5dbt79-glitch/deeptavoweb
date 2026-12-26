@@ -1,7 +1,7 @@
 // smoke.mjs — 规则书页改造的冒烟检查（桌面 + 手机）
 import { chromium } from 'playwright';
 
-const BASE = 'http://127.0.0.1:8080';
+const BASE = process.env.TAVO_TEST_URL || 'http://127.0.0.1:8080';
 const results = [];
 const check = (name, pass, detail = '') => {
   results.push({ name, pass, detail });

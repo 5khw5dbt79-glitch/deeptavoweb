@@ -9,7 +9,8 @@
   "scripts": {
     "smoke": "node smoke.mjs",
     "test:injection": "node assert-injection.mjs",
-    "test": "node smoke.mjs && node assert-injection.mjs"
+    "test:writing": "node test-writing.mjs",
+    "test": "node smoke.mjs && node assert-injection.mjs && node test-writing.mjs"
   },
   "keywords": [],
   "author": "",

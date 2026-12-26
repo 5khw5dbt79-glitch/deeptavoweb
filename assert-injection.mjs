@@ -1,7 +1,7 @@
 // assert-injection.mjs — 验证规则片段真的落到了正确位置（拦截请求体）
 import { chromium } from 'playwright';
 
-const BASE = 'http://127.0.0.1:8080';
+const BASE = process.env.TAVO_TEST_URL || 'http://127.0.0.1:8080';
 const browser = await chromium.launch({ headless: true, channel: 'msedge' });
 const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
 const errors = [];
