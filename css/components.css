@@ -7,7 +7,6 @@
   border-radius: var(--r-btn); color: var(--text-secondary); transition: color var(--dur-fast), background var(--dur-fast);
 }
 .icon-btn:hover { color: var(--text-primary); background: var(--surface-hover); }
-.icon-btn:active { transform: scale(.96); }
 .icon-btn:disabled, .icon-btn.is-edge { opacity: .35; cursor: default; }
 .icon-btn:disabled { pointer-events: none; }
 .icon-btn .icon { width: 20px; height: 20px; }
@@ -20,7 +19,6 @@
 }
 .primary-btn { background: var(--accent); color: #201a10; }
 .primary-btn:hover { background: #eac48a; }
-.primary-btn:active { transform: scale(.98); }
 .secondary-btn { background: var(--surface-raised); color: var(--text-primary); border: 1px solid var(--border); }
 .secondary-btn:hover { background: var(--surface-hover); }
 .danger-btn { background: transparent; color: var(--error); border: 1px solid rgba(217, 138, 122, .35); }
@@ -37,11 +35,9 @@
 @keyframes breathe { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
 
 /* 消息气泡 */
-.message { display: flex; gap: var(--sp-3); padding: 10px 0; animation: msg-in var(--dur-mid) var(--ease); }
-.message.no-anim { animation: none; }
-@keyframes msg-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+.message { display: flex; gap: var(--sp-3); padding: 10px 0; }
 .message-avatar {
-  width: 32px; height: 32px; flex: 0 0 32px; border-radius: 50%;
+  width: 40px; height: 40px; flex: 0 0 40px; border-radius: 50%;
   display: flex; align-items: center; justify-content: center;
   font-size: 13px; font-weight: 500; color: #16130c; margin-top: 2px;
 }
@@ -103,9 +99,9 @@
   display: flex; flex-direction: column; gap: 10px;
   background: var(--surface-raised); border: 1px solid var(--border); border-radius: 16px;
   padding: 12px;
-  transition: border-color var(--dur-fast);
+  transition: border-color var(--dur-mid), box-shadow var(--dur-slow) var(--ease);
 }
-.composer:focus-within { border-color: rgba(255, 198, 118, .52); }
+.composer:focus-within { border-color: #ffc67680; box-shadow: 0 0 0 3px #ffc6760d, 0 4px 24px #0002; }
 /* 输入框自身不要再画一圈焦点环：外层 composer 已经有边框，
    两层叠在 iOS / 微信里会显得像「双线 bug」 */
 .composer-input:focus,
@@ -124,7 +120,6 @@
   background: var(--accent); color: #201a10; transition: background var(--dur-fast), transform var(--dur-fast);
 }
 .send-btn:hover { background: #eac48a; }
-.send-btn:active { transform: scale(.96); }
 .send-btn.is-stop { background: var(--surface-raised); color: var(--text-primary); border: 1px solid var(--border-strong); }
 .send-btn .icon { width: 18px; height: 18px; }
 .send-btn .icon svg { width: 18px; height: 18px; stroke-width: 2; }
@@ -133,8 +128,8 @@
 .new-character-btn {
   display: flex; align-items: center; justify-content: center; gap: var(--sp-2);
   width: 100%; height: 40px; margin-bottom: var(--sp-4);
-  border-radius: 10px; border: 1px solid var(--border-strong);
-  color: var(--text-secondary); font-size: 14px; transition: color var(--dur-fast), border-color var(--dur-fast), background var(--dur-fast);
+  border-radius: 13px; background: var(--surface-hover);
+  color: var(--text-primary); font-size: 14px; transition: color var(--dur-fast), border-color var(--dur-fast), background var(--dur-fast);
 }
 .new-character-btn:hover { color: var(--accent-text); border-color: var(--accent); background: var(--accent-soft); }
 .character-nav { flex: 1; overflow-y: auto; min-height: 0; }
@@ -148,8 +143,12 @@
 .character-nav .nav-item { height: 62px; gap: 12px; margin-bottom: 4px; border-radius: 12px; }
 .character-nav .nav-item:hover { background: var(--surface-hover); }
 .character-nav .nav-item.active { background: #252b36; color: var(--accent-text); box-shadow: inset 0 0 0 1px #ffc67673; }
-.avatar-dot { display: grid; place-items: center; color: #17181b; font-size: 13px; font-weight: 600; width: 38px; height: 38px; flex: 0 0 38px; border-radius: 50%; }
-.avatar-dot.has-image { overflow: hidden; border: 1px solid var(--border); }
+.avatar-dot { display: grid; place-items: center; color: #17181b; font-size: 13px; font-weight: 600; width: 44px; height: 44px; flex: 0 0 44px; border-radius: 50%; }
+.avatar-dot.has-image { overflow: hidden; }
+:is(.avatar-dot, .message-avatar, .card-avatar).has-image, .chat-header-avatar {
+  box-shadow: 0 0 0 1px #ffffff26, 0 2px 6px #0002;
+}
+:is(.avatar-dot, .message-avatar, .card-avatar).has-image img, .chat-header-avatar { object-position: center top; }
 .avatar-dot.has-image img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .nav-item-label { min-width: 0; flex: 1; }
 .nav-item-label > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -236,9 +235,10 @@
   position: fixed; left: 50%; bottom: calc(88px + env(safe-area-inset-bottom)); transform: translateX(-50%);
   z-index: 200; padding: var(--sp-3) var(--sp-5); background: var(--surface-raised);
   border: 1px solid var(--border); border-radius: var(--r-btn); font-size: 13px; color: var(--text-primary);
-  box-shadow: 0 8px 24px rgba(0,0,0,.3); animation: modal-in var(--dur-mid) var(--ease);
+  box-shadow: 0 8px 24px rgba(0,0,0,.3); animation: toast-in var(--dur-mid) var(--ease);
   max-width: calc(100vw - 32px); text-align: center;
 }
+@keyframes toast-in { from { opacity: 0; transform: translate(-50%, 6px); } }
 .toast.is-error { border-color: rgba(224, 114, 114, .45); color: #f6b8b8; }
 
 /* 规则书 */
@@ -382,7 +382,6 @@
   color: var(--text-secondary); font-size: 13px; transition: color var(--dur-fast), background var(--dur-fast);
 }
 .preset-btn:hover { color: var(--text-primary); }
-.preset-btn:active { transform: scale(.98); }
 .preset-btn.active { background: var(--surface-raised); color: var(--accent-text); box-shadow: 0 1px 4px rgba(0, 0, 0, .28); }
 .usage-estimate { font-size: 12px; line-height: 1.6; color: var(--text-muted); border-top: 1px solid var(--border); padding-top: var(--sp-3); }
 
@@ -723,6 +722,7 @@
 .rp-key[data-pair="（）"] { color: var(--rp-inner); }
 .rp-key[data-pair="*"] { color: var(--rp-action); }
 .rp-key:hover { background: var(--surface-hover); }
+.send-btn, .ai-think-btn, .variant-nav, .continue-btn, .writing-options .primary-btn { border-radius: 999px; }
 .ai-think-btn { margin-left: auto; border: 1px solid #ffc67680; background: transparent; color: var(--accent-text); padding: 0 12px; }
 .ai-think-btn:hover, .ai-think-btn[aria-expanded="true"] { background: rgba(224,184,114,.22); }
 .ai-think-btn:disabled, #writing-modes button:disabled { opacity: .5; cursor: default; }
@@ -734,9 +734,20 @@
   background: var(--surface-raised); padding: 12px; border-radius: 16px; border: 1px solid var(--border);
 }
 .suggest-tray > * { flex: none; }
-.suggest-tray-head { display: flex; align-items: center; justify-content: space-between; }
-#writing-modes button { font-size: 13px; color: var(--text-secondary); padding: 6px 10px; border-radius: 8px; }
-#writing-modes button[aria-pressed="true"] { color: #201a10; font-weight: 600; background: var(--accent); }
+.suggest-tray-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+#writing-modes {
+  position: relative; isolation: isolate; background: var(--bg); border-radius: 999px;
+  display: grid; grid-template-columns: repeat(var(--mode-count), minmax(0, 1fr)); gap: 0;
+  width: 328px; min-width: 0; padding-block: 3px;
+}
+#writing-modes::before {
+  content: ''; position: absolute; inset: 3px auto 3px 0; pointer-events: none;
+  width: calc(100% / var(--mode-count)); border-radius: inherit;
+  transform: translateX(calc(var(--mode-index) * 100%));
+  background: var(--accent) padding-box; border-inline: 3px solid transparent;
+}
+#writing-modes button { position: relative; font-size: 13px; color: var(--text-secondary); padding: 5px 0; white-space: nowrap; border-radius: 999px; }
+#writing-modes button[aria-pressed="true"] { color: #201a10; font-weight: 600; }
 #writing-modes button[aria-pressed="false"]:hover:not(:disabled) { color: var(--accent); }
 .writing-preferences { display: flex; align-items: center; gap: 10px; }
 .writing-preferences label {
@@ -757,7 +768,7 @@
 .suggest-list:empty { display: none; }
 .suggest-item {
   display: flex; gap: 10px; width: 100%; text-align: left; padding: 10px 12px; border-radius: 10px;
-  border: 1px solid var(--border); background: var(--surface); overflow-wrap: anywhere;
+  border: 1px solid transparent; background: var(--surface); overflow-wrap: anywhere;
   color: var(--text-primary); font-size: 14px; line-height: 1.65;
 }
 .suggest-item::before { font-family: var(--font-meta); flex: none; counter-increment: suggestion; content: counter(suggestion, decimal-leading-zero); color: var(--accent); font-size: 12px; line-height: 2; }

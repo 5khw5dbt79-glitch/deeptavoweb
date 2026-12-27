@@ -20,7 +20,7 @@
 .chat-title { font-family: var(--font-title); font-size: 20px; font-weight: 600; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .chat-subtitle { font-size: 12px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .chat-header-actions { display: flex; align-items: center; gap: var(--sp-3); flex: 0 0 auto; }
-.menu-btn { display: none; }
+.menu-btn, .chat-header-avatar { display: none; }
 
 .messages { flex: 1; min-height: 0; overflow-y: auto; padding: var(--sp-6) var(--sp-4) var(--sp-4); scroll-behavior: smooth; }
 .messages.is-streaming { scroll-behavior: auto; }
@@ -89,17 +89,18 @@
 /* ---- 聊天区背景：角色图片 + 暗色遮罩 ---- */
 .chat-bg {
   position: absolute; inset: 0; z-index: 0; pointer-events: none;
-  background-size: cover; background-position: center;
+  background-size: cover; background-position: center 25%;
   opacity: 0; transition: opacity var(--dur-slow) var(--ease);
 }
-.chat-bg.is-on { opacity: .72; filter: blur(2px) saturate(1.05); transform: scale(1.05); }
-/* 双层遮罩：顶部 0.85 → 中间 0.68 → 底部 0.92 + 四周暗角，保证正文与输入区绝对清晰 */
+.chat-bg.is-on { opacity: .85; }
+/* 让头像从气泡之间透出，压暗顶栏和输入区周围。 */
 .chat-bg::after {
   content: ""; position: absolute; inset: 0;
   background:
-    linear-gradient(180deg, rgba(14, 16, 20, .85) 0%, rgba(14, 16, 20, .68) 52%, rgba(14, 16, 20, .92) 100%),
-    radial-gradient(115% 90% at 50% 45%, rgba(14, 16, 20, 0) 36%, rgba(14, 16, 20, .58) 100%);
+    linear-gradient(180deg, #0d131fe6, #0d131fb8 42%, #0d131fc9 68%, #0d131ff5),
+    radial-gradient(ellipse at 50% 36%, transparent 24%, #0d131f99);
 }
+.chat-bg.is-on ~ .composer-wrap { background: linear-gradient(transparent, var(--bg)); }
 .page-chat > .chat-header,
 .page-chat > .messages,
 .page-chat > .composer-wrap { position: relative; z-index: 1; }

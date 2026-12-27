@@ -54,7 +54,8 @@
 
   /* 动效 */
   --ease: cubic-bezier(.2, .8, .2, 1);
-  --dur-fast: 80ms;
-  --dur-mid: 150ms;
-  --dur-slow: 200ms;
+  --settle: cubic-bezier(.2, .9, .26, 1.06);
+  --dur-fast: 110ms;
+  --dur-mid: 180ms;
+  --dur-slow: 280ms;
 }

@@ -1,0 +1,50 @@
+/* 按压只改变独立的 scale，保留浮动按钮和图标本身的定位。 */
+@media (prefers-reduced-motion: no-preference) {
+  button:enabled {
+    transition: scale var(--dur-slow) var(--settle), background-color var(--dur-mid),
+      border-color var(--dur-mid), color var(--dur-mid), opacity var(--dur-mid);
+  }
+  button:enabled:active {
+    scale: .96;
+    transition-duration: 70ms;
+  }
+  :is(.icon-btn, .send-btn, .rp-key, .ai-think-btn):enabled:active { scale: .91; }
+  :is(.nav-item, .suggest-item, .tab, .chat-title-btn):enabled:active { scale: .985; }
+
+  .page.is-active:not(.page-chat), .page.is-active .messages { animation: fade var(--dur-mid) var(--ease); }
+  .composer, .message.is-new, .suggest-item {
+    animation: rise-in var(--dur-slow) var(--settle) backwards;
+  }
+  .message.assistant.is-new { animation-delay: 45ms; }
+  .suggest-item:nth-child(2) { animation-delay: 32ms; }
+  .suggest-item:nth-child(3) { animation-delay: 64ms; }
+  .send-btn .icon { animation: icon-in var(--dur-mid) var(--settle); }
+  .tab.active .icon { animation: icon-in var(--dur-slow) var(--settle); }
+  .suggest-tray { animation: sheet-in var(--dur-slow) var(--settle); }
+  #writing-modes::before { transition: transform var(--dur-slow) var(--settle); }
+  #writing-modes button[aria-pressed="true"] { animation: mode-in var(--dur-mid) var(--ease); }
+  .message-actions[open] { animation: menu-in var(--dur-mid) var(--settle); }
+  .message-actions[open]::backdrop { animation: fade var(--dur-mid) var(--ease); }
+
+  @media (max-width: 767px) {
+    .modal:not(.modal-sm) { animation: sheet-in var(--dur-slow) var(--settle); }
+  }
+  @media (max-width: 560px) {
+    .preview-panel { animation: sheet-in var(--dur-slow) var(--settle); }
+  }
+}
+
+@keyframes rise-in { from { opacity: 0; transform: translateY(7px); } }
+@keyframes sheet-in { from { opacity: 0; transform: translateY(18px); } }
+@keyframes icon-in { from { opacity: .4; scale: .78; } }
+@keyframes menu-in { from { opacity: 0; scale: .93; } }
+@keyframes mode-in { from { opacity: .72; transform: translateY(2px); } }
+
+/* 同时关闭延迟、光标闪烁及平滑滚动，交互状态仍用色彩和文字表达。 */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after, dialog::backdrop {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

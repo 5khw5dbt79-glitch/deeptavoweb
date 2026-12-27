@@ -45,6 +45,7 @@ function selectMode(mode) {
   generate.textContent = '生成建议';
   const hasDraft = Boolean(input.value.trim());
   currentMode = mode.needsDraft && !hasDraft ? writingModes.find(item => item.id === 'voice') : mode;
+  modes.style.setProperty('--mode-index', writingModes.indexOf(currentMode));
   for (const [i, button] of [...modes.children].entries()) {
     button.disabled = !!writingModes[i].needsDraft && !hasDraft;
     button.title = button.disabled ? '先在消息框输入草稿' : writingModes[i].hint;
@@ -114,6 +115,7 @@ export async function fetchAndShowSuggestions() {
 }
 
 export function initWriting() {
+  modes.style.setProperty('--mode-count', writingModes.length);
   for (const mode of writingModes) {
     const button = document.createElement('button');
     button.textContent = mode.label;

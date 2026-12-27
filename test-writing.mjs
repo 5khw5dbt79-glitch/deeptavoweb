@@ -7,6 +7,7 @@ const browser = await chromium.launch({ headless: true, channel: 'msedge' });
 try {
   const page = await browser.newPage();
   page.setDefaultTimeout(6000);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   const requests = [];
@@ -46,6 +47,18 @@ try {
   await help.click();
   assert.equal(await page.locator('[aria-pressed=true][data-mode]').getAttribute('data-mode'), 'voice');
   assert.ok(await page.isDisabled('[data-mode=polish]'));
+  const tray = page.locator('#suggest-tray');
+  assert.notEqual(await tray.evaluate(el => getComputedStyle(el).animationName), 'none');
+  await page.click('[data-mode=ideas]');
+  const selectedSegment = () => page.locator('#writing-modes').evaluate(el => {
+    const thumb = getComputedStyle(el, '::before');
+    return new DOMMatrix(thumb.transform).m41;
+  });
+  await page.waitForFunction(() => !document.querySelector('#writing-modes').getAnimations({ subtree: true }).length);
+  assert.equal(await selectedSegment(), 0);
+  await page.click('[data-mode=voice]');
+  await page.waitForFunction(() => !document.querySelector('#writing-modes').getAnimations({ subtree: true }).length);
+  assert.ok(await selectedSegment() > 0);
   await page.selectOption('#writing-tone', 'quiet');
   await page.selectOption('#writing-length', 'short');
   await page.fill('#writing-direction', '先道谢');
@@ -140,8 +153,17 @@ try {
   await last.locator('.variant-label').waitFor();
   assert.equal(await style.inputValue(), 'scene');
   assert.equal(await last.locator('.message-text').textContent(), original + '\n\n' + addition);
+  // 重新加载的历史消息不重播入场，减少动态效果时仍能即时切换和操作。
+  assert.equal(await page.locator('.message.is-new').count(), 0);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setViewportSize({ width: 320, height: 640 });
+  assert.equal(await page.locator('#messages').evaluate(el => getComputedStyle(el).scrollBehavior), 'auto');
+  await input.press('ArrowLeft');
+  await input.press('ArrowRight');
+  assert.equal(await last.locator('.message-text').evaluate(el => el.getAnimations().length), 0);
+  assert.equal(await last.locator('.variant-label').textContent(), '2 / 2');
   await last.locator('.msg-more').click();
+  assert.equal(await menu.evaluate(el => getComputedStyle(el).animationName), 'none');
   const menuRect = await menu.boundingBox();
   assert.ok(menuRect.x >= 0 && menuRect.x + menuRect.width <= 320 && menuRect.y + menuRect.height <= 640);
   await page.keyboard.press('Escape');
@@ -149,6 +171,7 @@ try {
   await help.click();
   await generate.click();
   await items.first().waitFor();
+  assert.equal(await tray.evaluate(el => el.getAnimations({ subtree: true }).length), 0);
   assert.ok(await page.evaluate(() => ['.composer-tools', '#suggest-tray', '.chat-header'].every(selector => {
     const el = document.querySelector(selector);
     return el.scrollWidth <= el.clientWidth;
@@ -164,7 +187,7 @@ try {
   await items.first().click();
   assert.equal(await input.inputValue(), '「谁寄来的？」');
   assert.deepEqual(errors, []);
-  console.log('PASS  帮写模式、草稿保护、风格、流式续写、失败回退、快捷键、持久化与窄屏布局');
+  console.log('PASS  帮写模式、草稿保护、风格、流式续写、失败回退、快捷键、持久化、动效偏好与窄屏布局');
 } finally {
   await browser.close();
 }

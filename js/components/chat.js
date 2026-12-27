@@ -125,6 +125,7 @@ export function openMessageActions(trigger, id) {
     ? rect.bottom + 4 : Math.max(8, rect.top - panel.offsetHeight - 4);
   panel.style.left = left + 'px';
   panel.style.top = top + 'px';
+  panel.style.transformOrigin = `${rect.left + rect.width / 2 - left}px ${top < rect.top ? 'bottom' : 'top'}`;
 }
 
 function variantTools(msg, index = 0, totalMessages = 1) {
@@ -199,7 +200,7 @@ function scrollToBottom(force = false, instant = false) {
   const box = $('#messages');
   const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
   if (force || nearBottom) {
-    if (instant) box.scrollTo({ top: box.scrollHeight, behavior: 'auto' });
+    if (instant) box.scrollTo({ top: box.scrollHeight, behavior: 'instant' });
     else box.scrollTop = box.scrollHeight;
   }
   updateScrollBtn();
@@ -243,6 +244,10 @@ export function renderChat() {
   if (!abortController && !s.settings.apiKey.trim()) setStatus('idle', '未配置');
   else if (!abortController && connection === 'idle') setStatus('ready', '已配置');
 
+  const portrait = $('#chat-character-avatar');
+  portrait.hidden = !isUsableAvatar(char?.avatar);
+  if (portrait.hidden) portrait.removeAttribute('src');
+  else if (portrait.getAttribute('src') !== char.avatar) portrait.src = char.avatar;
   $('#chat-character-name').textContent = char ? char.name : '未选择角色';
   $('#chat-character-desc').textContent = char ? state.expandMacros(char.description, char).trim().split('\n')[0] : '';
   $('#chat-model-name').textContent = char ? (s.settings.model || 'deepseek-chat') : '未配置模型';
@@ -285,7 +290,7 @@ export function renderChat() {
   $('.composer-wrap').hidden = !char;
   syncWritingControls(!!abortController);
   autoGrow();
-  requestAnimationFrame(() => scrollToBottom(true));
+  requestAnimationFrame(() => scrollToBottom(true, true));
 }
 
 /** 切回对话页或更改主角名后，按需原地刷新包含 {{char}}/{{user}} 的已渲染气泡 */
@@ -339,19 +344,24 @@ function refreshMessageNode(messageId, char) {
     renderChat();
     return;
   }
-  el.outerHTML = renderMessage(msg, char, idx, msgs.length).replace('class="message ', 'class="message no-anim ');
+  el.outerHTML = renderMessage(msg, char, idx, msgs.length);
 }
 
 /** 增量追加消息节点；若当前处于空态则走 renderChat 切换到消息列表 */
 function appendMessageNodes(list, char) {
   const inner = $('#messages .messages-inner');
-  if (!inner) {
-    renderChat();
-    return;
-  }
   const msgs = state.activeMessages();
   const baseIdx = Math.max(0, msgs.length - list.length);
-  inner.insertAdjacentHTML('beforeend', list.map((m, i) => renderMessage(m, char, baseIdx + i, msgs.length)).join(''));
+  if (inner) {
+    inner.insertAdjacentHTML('beforeend', list.map((m, i) => renderMessage(m, char, baseIdx + i, msgs.length)).join(''));
+  } else {
+    renderChat();
+  }
+  // 仅新发的这一轮入场。载入旧消息、流式更新和切换角色都不会逐条重播。
+  for (const message of list) {
+    const node = document.querySelector(`.message[data-msg-id="${message.id}"]`);
+    node?.classList.add('is-new');
+  }
   // 用户刚发送第一轮后锁定多开场白切换，防止中途切换撕裂上下文
   if (baseIdx === 1 && msgs[0]?.variants?.length > 1 && (msgs[0].isGreeting || msgs[0].role === 'assistant')) {
     refreshMessageNode(msgs[0].id, char);
@@ -680,7 +690,7 @@ function loadMoreMessages() {
     : '';
   const macroCtx = state.getMacroContext(char.id, char);
   box.innerHTML = `<div class="messages-inner">${moreBtn}${shown.map((m, i) => renderMessage(m, char, hiddenCount + i, msgs.length, macroCtx)).join('')}</div>`;
-  box.scrollTop = Math.max(0, box.scrollHeight - prevBottom);
+  box.scrollTo({ top: Math.max(0, box.scrollHeight - prevBottom), behavior: 'instant' });
 }
 
 function startEditMessage(messageId) {
@@ -809,10 +819,20 @@ function switchVariant(messageId, delta) {
   if (!msg?.variants?.length) return;
   const next = Math.max(0, Math.min((msg.variantIndex || 0) + delta, msg.variants.length - 1));
   if (next === msg.variantIndex) return;
+  const box = $('#messages');
+  const pinned = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
   hideSuggestionTray();
   state.setMessageVariant(char.id, messageId, next);
   paintMessageText(messageId, msg.variants[next], false);
   const el = document.querySelector(`.message[data-msg-id="${messageId}"]`);
+  if (pinned && el?.matches(':last-child')) scrollToBottom(true, true);
+  const body = el?.querySelector('.message-text');
+  if (body?.animate && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    body.animate([
+      { opacity: .55, transform: `translateX(${delta * 9}px)` },
+      { opacity: 1, transform: 'none' },
+    ], { duration: 200, easing: 'cubic-bezier(.2, .8, .2, 1)' });
+  }
   const label = el?.querySelector('.variant-label');
   if (label) {
     label.textContent = `${next + 1} / ${msg.variants.length}`;

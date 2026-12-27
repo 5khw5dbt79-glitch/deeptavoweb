@@ -12,6 +12,8 @@
   .drawer-mask { display: block; position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 49; opacity: 0; pointer-events: none; transition: opacity var(--dur-slow); }
   .drawer-mask.show { opacity: 1; pointer-events: auto; }
   .menu-btn { display: inline-flex; }
+  .chat-header-avatar { display: block; width: 36px; height: 36px; border-radius: 50%; object-fit: cover; }
+  .message-avatar { width: 36px; height: 36px; flex-basis: 36px; }
   .tabbar { display: flex; }
   .chat-header { height: 56px; }
   .composer-hint { display: none; }
@@ -56,10 +58,6 @@
   .world-profiles { grid-template-columns: 1fr; }
 }
 
-/* 降低动效偏好 */
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
-}
 
 /* 规则书页：窄于 1080 改为单栏 + Tab 切换 */
 @media (max-width: 1079px) {
@@ -148,11 +146,15 @@
   .suggest-tray { max-height: min(348px, calc(var(--app-height, 100dvh) * .39)); }
   .page-chat:has(.suggest-tray:not([hidden])) .composer-wrap { padding-top: 4px; }
   .page-chat:has(.suggest-tray:not([hidden])) .messages { padding-bottom: 2px; }
-  .composer-tools, #writing-modes { gap: 2px; }
+  .composer-tools { gap: 2px; }
+  #writing-modes { flex: 1; }
+  .suggest-tray::before {
+    content: ""; align-self: center; width: 34px; height: 4px; border-radius: 2px;
+    background: var(--border-strong); margin: 0 0 1px;
+  }
   .rp-key, .ai-think-btn { height: 34px; padding: 0 5px; font-size: 13px; }
   .ai-think-btn { gap: 3px; margin-right: 4px; }
   #writing-direction { font-size: 16px; }
-  #writing-modes button { padding: 7px; }
   .message { gap: 8px; padding: 6px 0; }
   .message.assistant:last-child:has(.continue-btn) .message-meta { min-height: 28px; }
   .message-tools { gap: 2px; }
@@ -172,5 +174,5 @@
   .rp-key { font-size: 12px; padding: 0 3px; }
   .ai-think-btn .icon, .chat-header-actions .status { display: none; }
   .messages { padding-inline: 10px; }
-  #writing-modes button { padding-inline: 5px; }
+  #writing-modes button { font-size: 12px; }
 }
